@@ -11,6 +11,7 @@
     | { kind: "notice"; value: string };
 
   const MAX_WIDTH = 520;
+  const READING_WINDOW_MS = 400;
   // overlay.rs puts the window under the menu bar on macOS
   const top = navigator.userAgent.includes("Mac");
 
@@ -20,11 +21,41 @@
   let pending = $state(0);
   let notice = $state("");
   let textWidth = $state(0);
+  let keepEnd = $state(false);
+  let lastReading = 0;
+  let lastWords = 0;
+  let reveal: number | undefined;
   // 0 to 1; read every frame, so not reactive
   let voice = 0;
   let floorDb = Infinity;
   let canvas: HTMLCanvasElement;
-  let stage: HTMLDivElement;
+
+  function showPreview(next: string) {
+    if (next === preview) return;
+    // Keep the end in place when the opening words move onto the page.
+    keepEnd = !!next && preview.endsWith(next);
+    preview = next;
+  }
+
+  function updatePreview(next: string) {
+    window.clearTimeout(reveal);
+    // A single guess can add an entire invented sentence. Give a sudden
+    // expansion one more reading before opening the bubble all the way.
+    // Let the first reading and slow updates through in full.
+    const now = performance.now();
+    const words = next ? next.split(" ") : [];
+    const limit = Math.max(4, lastWords + 2);
+    const burst = lastWords > 0 && now - lastReading < READING_WINDOW_MS && words.length > limit;
+    lastReading = now;
+    lastWords = words.length;
+    if (burst) {
+      showPreview(words.slice(0, limit).join(" ") + "…");
+      // The speaker may pause, or the next reading may take longer.
+      reveal = window.setTimeout(() => showPreview(next), READING_WINDOW_MS);
+    } else {
+      showPreview(next);
+    }
+  }
 
   listen<boolean>("shown", (e) => (shown = e.payload));
   listen<Event>("overlay", ({ payload: e }) => {
@@ -37,9 +68,9 @@
       // noise floor drops to any quieter moment and creeps up 3 dB/s, so mic gain does not matter
       floorDb = Math.min(db, floorDb + 0.1);
       voice = Math.min(1, Math.max(0, (db - floorDb - 6) / 20));
-    }
-    else if (e.kind === "preview") preview = e.value;
-    else if (e.kind === "pending") pending = e.value;
+    } else if (e.kind === "preview") {
+      updatePreview(e.value);
+    } else if (e.kind === "pending") pending = e.value;
     else notice = e.value;
   });
 
@@ -52,6 +83,7 @@
   let frame: ReturnType<typeof flow>;
   onMount(() => {
     frame = flow(canvas);
+    return () => window.clearTimeout(reveal);
   });
   let running = false;
   let leaving = false;
@@ -60,13 +92,15 @@
     if (!shown) {
       leaving = true;
       // getAnimations also returns the leave transitions this change just started
-      Promise.allSettled(stage.getAnimations().map((a) => a.finished)).then(() => {
+      let interrupted = false;
+      Promise.allSettled(canvas.getAnimations().map((a) => a.finished)).then(() => {
+        if (interrupted) return;
         leaving = false;
-        // overlay.rs ignores this when shown again meanwhile
         emit("overlay-left");
       });
-      return;
+      return () => { interrupted = true; };
     }
+    leaving = false;
     if (running) return;
     running = true;
     let last = performance.now();
@@ -81,13 +115,14 @@
   });
 </script>
 
-<div class="stage" class:shown class:top bind:this={stage}>
+<div class="stage" class:shown class:top>
   <div
     class="glass pill"
-    class:open={!!text}
+    class:open={shown && !!text}
+    class:keepEnd
     class:notice={!!notice}
     class:clipped={textWidth > MAX_WIDTH}
-    style:max-width="{MAX_WIDTH}px"
+    style:width="{Math.min(textWidth, MAX_WIDTH)}px"
   >
     <span bind:clientWidth={textWidth}>{text}</span>
   </div>
@@ -106,29 +141,34 @@
     gap: 12px;
     font: 15px/1 system-ui, sans-serif;
     color: #f2e6d2;
-    opacity: 0;
-    transition: opacity 120ms;
-  }
-  .stage.shown {
-    opacity: 1;
-    transition-duration: 80ms;
+    --travel: 170px;
+    --lift: 8px;
   }
   .stage.top {
     flex-direction: column-reverse;
     padding: 16px 0 0;
+    --travel: -170px;
+    --lift: -8px;
   }
   .pill {
     height: 34px;
     border-radius: 17px;
     display: flex;
     align-items: center;
-    /* Fit each reading immediately. When it overflows, keep the newest words. */
-    justify-content: flex-end;
     opacity: 0;
-    transition: background-color 160ms;
+    translate: 0 var(--lift);
+    transition:
+      width 280ms cubic-bezier(0.2, 0.9, 0.25, 1),
+      opacity 160ms,
+      translate 220ms cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 300ms;
   }
   .pill.open {
     opacity: 1;
+    translate: 0 0;
+  }
+  .pill.keepEnd, .pill.clipped {
+    justify-content: flex-end;
   }
   .pill.notice {
     background: rgb(122 54 30 / 0.86);
@@ -145,14 +185,27 @@
     width: 76px;
     height: 76px;
     flex-shrink: 0;
-    scale: 0.86;
-    transition: scale 140ms ease-out;
+    /* Shrink, then sink back beyond the edge of the screen. */
+    translate: 0 var(--travel);
+    scale: 0.6;
+    opacity: 0;
+    transition:
+      scale 240ms cubic-bezier(0.5, 0, 0.75, 0),
+      translate 380ms 160ms cubic-bezier(0.55, 0, 1, 0.45),
+      opacity 180ms 360ms;
   }
   .shown .orb {
+    /* Only the orb springs into place. The words stay at reading size. */
+    translate: 0 0;
     scale: 1;
+    opacity: 1;
+    transition:
+      translate 620ms cubic-bezier(0.16, 1, 0.3, 1),
+      scale 560ms 420ms cubic-bezier(0.34, 1.56, 0.64, 1),
+      opacity 160ms;
   }
   @media (prefers-reduced-motion: reduce) {
-    .stage, .pill, .orb {
+    .pill, .orb, .shown .orb {
       transition: none;
     }
   }
