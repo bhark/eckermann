@@ -1,18 +1,29 @@
 <!doctype html>
-<!-- Run bun run dev and open /bench/overlay.html in the browser to test.
-     Use ?single for a reading that stays still through the entrance. -->
+<!-- Run bun run dev and open /bench/overlay.html. See bench/latency.py for recordings. -->
 <html lang="en">
   <meta charset="utf-8">
   <link rel="icon" href="data:,">
-  <title>Overlay timing</title>
+  <title>Dictation replay</title>
   <style>
-    body { display: grid; justify-items: center; align-content: center; }
-    #app { width: 600px; height: 200px; }
+    html:root, html body { overflow: auto; }
+    body { display: grid; justify-items: center; align-content: start; gap: 16px; }
+    main { width: min(600px, 96vw); }
+    main #app { height: 200px; }
+    #page { min-height: 5em; font: 24px/1.5 Georgia, serif; white-space: pre-wrap; }
+    #page::after { content: ""; border-left: 2px solid var(--accent); }
+    button, select { font: inherit; padding: 6px; max-width: 100%; }
   </style>
-  <div id="app"></div>
-  <pre>Keep this tab visible during the replay.</pre>
+  <main>
+    <h2>Dictation replay</h2>
+    <p>Choose a latency JSONL file recorded with <code>--trace</code>.
+      Include the matching WAV files to hear the speaker. Files stay local.</p>
+    <input id="files" type="file" multiple accept=".wav,.jsonl" aria-label="Trace and recordings">
+    <p><select aria-label="Recording"></select> <button>Play</button></p>
+    <div id="status" role="status"></div>
+    <div id="app"></div>
+    <div id="page" lang="da"></div>
+  </main>
   <script type="module">
-    // Deliver the same events as the desktop app without a microphone or models.
     const listeners = {};
     window.__TAURI_INTERNALS__ = {
       transformCallback: fn => fn,
@@ -21,51 +32,98 @@
       },
     };
     await import("../src/overlay/main.ts");
-    const stage = document.querySelector(".stage");
-    const pill = stage.querySelector(".pill");
-    const text = document.createRange();
-    const updates = new URLSearchParams(location.search).has("single")
-      ? [[395, "Jeg går en tur"], [1120, "Jeg går en tur igennem byen"]]
-      : [[395, "Jeg går"], [515, "Jeg går en"], [655, "Jeg går en tur"],
-         [815, "Jeg går en tur igennem"], [948, "Jeg går en tur igennem byen"],
-         [1160, "en tur igennem byen"], [1460, "byen"], [1660, "byen i morgen"]];
+
+    const files = document.querySelector("#files");
+    const select = document.querySelector("select");
+    const button = document.querySelector("button");
+    const status = document.querySelector("#status");
+    const page = document.querySelector("#page");
     const send = (kind, value) => listeners.overlay({ payload: { kind, value } });
-    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
-    await new Promise(resolve => setTimeout(resolve, 150));
-    const start = performance.now();
-    listeners.shown({ payload: true });
-    send("recording", true);
-    const delays = [];
-    let sent, first, elapsed = 0;
-    while (elapsed < 1910) {
-      await frame();
-      elapsed = performance.now() - start;
-      if (sent !== undefined) {
-        // A frame qualifies at 90% opacity, within 5% of normal size, with
-        // the whole line inside the pill. This measures layout, not perception.
-        text.selectNodeContents(pill.querySelector("span"));
-        const words = text.getBoundingClientRect();
-        const box = pill.getBoundingClientRect();
-        const opacity = getComputedStyle(stage).opacity * getComputedStyle(pill).opacity;
-        if (opacity >= 0.9 && Math.abs(box.height / pill.offsetHeight - 1) <= 0.05 &&
-            words.left >= box.left - 1 && words.right <= box.right + 1) {
-          first ??= Math.round(elapsed);
-          delays[delays.length - 1] = Math.round(elapsed - sent);
-          sent = undefined;
+    // Include a correction, a short-lived expansion and a paste while still speaking.
+    let clips = [{
+      clip: "Scripted example", events: [
+        [0, "recording", true], [390, "preview", "Jeg går"], [650, "preview", "Jeg går en"],
+        [915, "page", "Jeg"], [915, "preview", "går en tur"],
+        [1120, "preview", "går en tur i byen og går en tur i byen"],
+        [1340, "page", "Jeg går en"], [1340, "preview", "tur i"],
+        [1690, "preview", "tur i skole"], [1930, "preview", "tur i skoven"],
+        [2160, "pending", 1], [2160, "recording", false],
+        [2410, "preview", ""], [2410, "page", "Jeg går en tur i skoven."], [2710, "pending", 0],
+      ].map(([ms, kind, value]) => [ms, { kind, value }]),
+    }];
+    select.add(new Option(clips[0].clip));
+    const name = clip => clip.split(/[\\/]/).pop();
+    files.onchange = async () => {
+      button.disabled = true;
+      status.textContent = page.textContent = "";
+      select.replaceChildren();
+      try {
+        const log = [...files.files].find(f => f.name.endsWith(".jsonl"));
+        clips = (await log.text()).trim().split("\n").map(line => JSON.parse(line));
+        for (const {clip, events} of clips) {
+          if (!events?.length) throw new Error();
+          select.add(new Option(name(clip)));
         }
+        button.disabled = false;
+      } catch {
+        status.textContent = "Choose a JSONL file from latency --trace.";
       }
-      if (updates.length && elapsed >= updates[0][0]) {
-        sent = elapsed;
-        delays.push("missed");
-        send("preview", updates.shift()[1]);
+    };
+
+    let audio;
+    button.onclick = async () => {
+      const {clip, events, offset, stop} = clips[select.selectedIndex];
+      const wav = [...files.files].find(f => f.name === name(clip));
+      files.disabled = select.disabled = button.disabled = true;
+      page.textContent = status.textContent = "";
+      let recording = false, pending = 0, shown = false;
+      try {
+        audio ??= new AudioContext();
+        await audio.resume();
+        let source;
+        if (wav) {
+          source = audio.createBufferSource();
+          source.buffer = await audio.decodeAudioData(await wav.arrayBuffer());
+          source.connect(audio.destination);
+        } else status.textContent = "Silent replay";
+        const start = audio.currentTime;
+        source?.start(start, offset, stop / 1000);
+        let i = 0;
+        while (i < events.length) {
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          const elapsed = (audio.currentTime - start) * 1000;
+          while (i < events.length && events[i][0] <= elapsed) {
+            const [, {kind, value}] = events[i++];
+            if (kind === "page") {
+              page.textContent = value;
+              continue;
+            }
+            if (kind === "recording") recording = value;
+            if (kind === "pending") pending = value;
+            const visible = recording || pending > 0;
+            if (visible !== shown) {
+              shown = visible;
+              listeners.shown({ payload: shown });
+            }
+            send(kind, value);
+          }
+          if (recording && source) {
+            const pcm = source.buffer.getChannelData(0);
+            const end = Math.floor((offset + elapsed / 1000) * source.buffer.sampleRate);
+            let sum = 0;
+            for (const x of pcm.subarray(Math.max(0, end - 1024), end)) sum += x * x;
+            send("level", Math.sqrt(sum / 1024));
+          }
+        }
+      } catch {
+        status.textContent = "Could not replay this recording.";
+      } finally {
+        listeners.shown({ payload: false });
+        send("preview", "");
+        send("notice", "");
+        files.disabled = select.disabled = button.disabled = false;
+        button.textContent = "Replay";
       }
-    }
-    send("recording", false);
-    listeners.shown({ payload: false });
-    document.querySelector("pre").textContent = [
-      `First full line after recording started    ${first ?? "missed"} ms`,
-      `Delay per update in ms    ${delays.join(", ")}`,
-      "A missed update was replaced before it met the display criteria.",
-    ].join("\n");
+    };
   </script>
 </html>

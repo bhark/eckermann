@@ -1,9 +1,10 @@
 //! Replay Danish WAV files in real time through the dictation threads, without opening a
 //! microphone, clipboard or window. Supply a warm-up clip first for warm-model comparisons.
-//! cargo run --release --example latency -- MODELS CLIP.wav [CLIP.wav ...]
+//! cargo run --release --example latency -- [--trace] MODELS CLIP.wav [CLIP.wav ...]
 //! Times are ms from the first speech detected by Silero to event or edit dispatch.
 //! "retained" is when the first word of the final text appeared and stayed on the page.
-//! Each JSON line includes the transcript. See bench/latency.py for a summary.
+//! Each JSON line includes the transcript. With --trace it also contains each preview
+//! and page edit for bench/overlay.html. See bench/latency.py for a summary.
 
 use eckermann_lib::{lang, models, punct, stt, text};
 use pipeline::{Event, Pipeline};
@@ -30,6 +31,7 @@ struct Replay {
     pcm: Vec<f32>,
     from: usize,
     doc: String,
+    events: Option<Vec<(u128, serde_json::Value)>>,
     deleted: usize,
     pastes: Vec<u128>,
     first_words: Vec<String>,
@@ -83,9 +85,13 @@ mod paste {
         }
         pub fn apply(&mut self, edit: &text::Edit) -> Result<bool, String> {
             with_replay(|r| {
-                r.pastes.push(r.start.elapsed().as_millis());
+                let at = r.start.elapsed().as_millis();
+                r.pastes.push(at);
                 r.deleted += edit.delete;
                 edit.apply(&mut r.doc);
+                if let Some(events) = &mut r.events {
+                    events.push((at, serde_json::json!({"kind": "page", "value": r.doc})));
+                }
                 r.first_words.push(first_word(&r.doc));
             });
             // Match the clipboard hold in paste/mod.rs after dispatching each paste.
@@ -103,9 +109,11 @@ fn first_word(text: &str) -> String {
 }
 
 fn main() -> Result<(), String> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut args = std::env::args().skip(1).peekable();
+    let trace = args.next_if(|arg| arg == "--trace").is_some();
+    let args: Vec<_> = args.collect();
     let [models, _, ..] = args.as_slice() else {
-        return Err("usage: latency MODELS CLIP.wav ...".into());
+        return Err("usage: latency [--trace] MODELS CLIP.wav ...".into());
     };
     let models = PathBuf::from(models);
     if let Some(file) = models::missing(&models, lang::Language::Da.profile()).first() {
@@ -116,15 +124,22 @@ fn main() -> Result<(), String> {
         language: lang::Language::Da,
         ..Settings::default()
     };
-    let pipeline = Pipeline::new(models, Arc::new(Mutex::new(settings)), |ev| match ev {
-        Event::Preview(s) => with_replay(|r| {
+    let pipeline = Pipeline::new(models, Arc::new(Mutex::new(settings)), |ev| {
+        if let Event::Notice(s) = &ev {
+            eprintln!("{s}");
+        }
+        let mut replay = REPLAY.lock().unwrap();
+        let Some(r) = replay.as_mut() else { return };
+        let at = r.start.elapsed().as_millis();
+        if let Some(events) = &mut r.events {
+            events.push((at, serde_json::json!(ev)));
+        }
+        if let Event::Preview(s) = ev {
             if !s.is_empty() && s != r.preview {
-                r.previews.push(r.start.elapsed().as_millis());
+                r.previews.push(at);
             }
             r.preview = s;
-        }),
-        Event::Notice(s) => eprintln!("{s}"),
-        _ => {}
+        }
     });
     for clip in &args[1..] {
         let pcm = wav::read_16k_mono(clip)?;
@@ -139,6 +154,7 @@ fn main() -> Result<(), String> {
             pcm,
             from: 0,
             doc: String::new(),
+            events: trace.then(Vec::new),
             deleted: 0,
             pastes: Vec::new(),
             first_words: Vec::new(),
@@ -160,13 +176,15 @@ fn main() -> Result<(), String> {
             .rposition(|w| w != &word)
             .map_or(0, |i| i + 1);
         let retained = r.pastes.get(from).filter(|_| !word.is_empty());
-        println!(
-            "{}",
-            serde_json::json!({
-                "clip": clip, "stop": stop, "pastes": r.pastes, "previews": r.previews,
-                "retained": retained, "deleted": r.deleted, "text": r.doc,
-            })
-        );
+        let mut result = serde_json::json!({
+            "clip": clip, "stop": stop, "pastes": r.pastes, "previews": r.previews,
+            "retained": retained, "deleted": r.deleted, "text": r.doc,
+        });
+        if let Some(events) = r.events {
+            result["events"] = serde_json::json!(events);
+            result["offset"] = serde_json::json!(first.start as f64 / audio::RATE as f64);
+        }
+        println!("{result}");
         // Allow the recording loop to go back to sleep before the next start.
         std::thread::sleep(Duration::from_millis(250));
     }

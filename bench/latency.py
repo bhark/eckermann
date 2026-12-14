@@ -11,6 +11,11 @@ mono WAVs. The JSON lines include the transcript, so keep them local.
         "$models" warmup.wav clips/*.wav > bench/runs/after.jsonl
     python3 bench/latency.py bench/runs/after.jsonl
 
+To hear the audio alongside the preview and page, insert --trace before
+"$models" in the cargo command. Run bun run dev and open /bench/overlay.html.
+Select the JSONL file and the matching WAV files together. A trace contains
+every tentative reading and edit, including words later corrected or deleted.
+
 For comparison, copy the same latency.rs into the older checkout's examples
 and run it on the same clips. The example uses the real pipeline, a simulated
 300 ms clipboard hold and an in-memory document. Times end at dispatch.
