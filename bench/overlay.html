@@ -1,0 +1,71 @@
+<!doctype html>
+<!-- Run bun run dev and open /bench/overlay.html in the browser to test.
+     Use ?single for a reading that stays still through the entrance. -->
+<html lang="en">
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">
+  <title>Overlay timing</title>
+  <style>
+    body { display: grid; justify-items: center; align-content: center; }
+    #app { width: 600px; height: 200px; }
+  </style>
+  <div id="app"></div>
+  <pre>Keep this tab visible during the replay.</pre>
+  <script type="module">
+    // Deliver the same events as the desktop app without a microphone or models.
+    const listeners = {};
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: fn => fn,
+      async invoke(command, args) {
+        if (command === "plugin:event|listen") listeners[args.event] = args.handler;
+      },
+    };
+    await import("../src/overlay/main.ts");
+    const stage = document.querySelector(".stage");
+    const pill = stage.querySelector(".pill");
+    const text = document.createRange();
+    const updates = new URLSearchParams(location.search).has("single")
+      ? [[395, "Jeg går en tur"], [1120, "Jeg går en tur igennem byen"]]
+      : [[395, "Jeg går"], [515, "Jeg går en"], [655, "Jeg går en tur"],
+         [815, "Jeg går en tur igennem"], [948, "Jeg går en tur igennem byen"],
+         [1160, "en tur igennem byen"], [1460, "byen"], [1660, "byen i morgen"]];
+    const send = (kind, value) => listeners.overlay({ payload: { kind, value } });
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const start = performance.now();
+    listeners.shown({ payload: true });
+    send("recording", true);
+    const delays = [];
+    let sent, first, elapsed = 0;
+    while (elapsed < 1910) {
+      await frame();
+      elapsed = performance.now() - start;
+      if (sent !== undefined) {
+        // A frame qualifies at 90% opacity, within 5% of normal size, with
+        // the whole line inside the pill. This measures layout, not perception.
+        text.selectNodeContents(pill.querySelector("span"));
+        const words = text.getBoundingClientRect();
+        const box = pill.getBoundingClientRect();
+        const opacity = getComputedStyle(stage).opacity * getComputedStyle(pill).opacity;
+        if (opacity >= 0.9 && Math.abs(box.height / pill.offsetHeight - 1) <= 0.05 &&
+            words.left >= box.left - 1 && words.right <= box.right + 1) {
+          first ??= Math.round(elapsed);
+          delays[delays.length - 1] = Math.round(elapsed - sent);
+          sent = undefined;
+        }
+      }
+      if (updates.length && elapsed >= updates[0][0]) {
+        sent = elapsed;
+        delays.push("missed");
+        send("preview", updates.shift()[1]);
+      }
+    }
+    send("recording", false);
+    listeners.shown({ payload: false });
+    document.querySelector("pre").textContent = [
+      `First full line after recording started    ${first ?? "missed"} ms`,
+      `Delay per update in ms    ${delays.join(", ")}`,
+      "A missed update was replaced before it met the display criteria.",
+    ].join("\n");
+  </script>
+</html>

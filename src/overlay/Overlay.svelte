@@ -1,5 +1,6 @@
 <script lang="ts">
   import { emit, listen } from "@tauri-apps/api/event";
+  import { onMount } from "svelte";
   import { flow } from "../flow";
 
   type Event =
@@ -47,7 +48,11 @@
 
   const energy = () => (recording ? voice : pending > 0 ? 0.35 : 0);
 
-  let frame: ReturnType<typeof flow> | undefined;
+  // Build the particle trails while the overlay is hidden, before the first key press.
+  let frame: ReturnType<typeof flow>;
+  onMount(() => {
+    frame = flow(canvas);
+  });
   let running = false;
   let leaving = false;
 
@@ -62,12 +67,11 @@
       });
       return;
     }
-    frame ??= flow(canvas);
     if (running) return;
     running = true;
     let last = performance.now();
     const tick = (now: number) => {
-      frame!((now - last) / 1000, energy());
+      frame((now - last) / 1000, energy());
       last = now;
       // keep drawing through the leave transition, then rest
       if (shown || leaving) requestAnimationFrame(tick);
@@ -83,7 +87,7 @@
     class:open={!!text}
     class:notice={!!notice}
     class:clipped={textWidth > MAX_WIDTH}
-    style:width="{Math.min(textWidth, MAX_WIDTH)}px"
+    style:max-width="{MAX_WIDTH}px"
   >
     <span bind:clientWidth={textWidth}>{text}</span>
   </div>
@@ -102,55 +106,29 @@
     gap: 12px;
     font: 15px/1 system-ui, sans-serif;
     color: #f2e6d2;
-    /* orb centre */
-    transform-origin: 50% calc(100% - 86px);
-    translate: 0 170px;
-    scale: 0.6;
     opacity: 0;
-    /* leave: shrink, then sink */
-    transition:
-      scale 240ms cubic-bezier(0.5, 0, 0.75, 0),
-      translate 380ms 160ms cubic-bezier(0.55, 0, 1, 0.45),
-      opacity 180ms 360ms;
+    transition: opacity 120ms;
   }
   .stage.shown {
-    translate: 0 0;
-    scale: 1;
     opacity: 1;
-    /* enter: rise small and settle, then grow into place */
-    transition:
-      translate 620ms cubic-bezier(0.16, 1, 0.3, 1),
-      scale 560ms 420ms cubic-bezier(0.34, 1.56, 0.64, 1),
-      opacity 160ms;
+    transition-duration: 80ms;
   }
-  /* mirrored: orb on top, dropping in from above */
   .stage.top {
     flex-direction: column-reverse;
     padding: 16px 0 0;
-    transform-origin: 50% 54px;
-    translate: 0 -170px;
-  }
-  .stage.top.shown {
-    translate: 0 0;
   }
   .pill {
     height: 34px;
     border-radius: 17px;
     display: flex;
     align-items: center;
-    /* while the width catches up, the newest words stay visible */
+    /* Fit each reading immediately. When it overflows, keep the newest words. */
     justify-content: flex-end;
     opacity: 0;
-    scale: 0.92;
-    transition:
-      width 360ms cubic-bezier(0.2, 0.9, 0.25, 1),
-      opacity 220ms,
-      scale 260ms,
-      background-color 300ms;
+    transition: background-color 160ms;
   }
   .pill.open {
     opacity: 1;
-    scale: 1;
   }
   .pill.notice {
     background: rgb(122 54 30 / 0.86);
@@ -167,5 +145,15 @@
     width: 76px;
     height: 76px;
     flex-shrink: 0;
+    scale: 0.86;
+    transition: scale 140ms ease-out;
+  }
+  .shown .orb {
+    scale: 1;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .stage, .pill, .orb {
+      transition: none;
+    }
   }
 </style>

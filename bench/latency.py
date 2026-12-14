@@ -18,7 +18,8 @@ and run it on the same clips. The example uses the real pipeline, a simulated
 The original two runs used Danish FLEURS test.tsv (one-based row numbers,
 WAV name in column two). Each started with row 3 as the warm-up. The first
 used rows 1 through 14, the second used one reading per sentence from rows
-25, 28, 30, 33, 36, 37, 40, 43, 46, 49, 51, 53, 55 and 58.
+25, 28, 30, 33, 36, 37, 40, 43, 46, 49, 51, 53, 55 and 58. The independent
+batch used rows 61, 64, 67, 70, 73, 76, 79, 82, 84, 87, 90, 93, 94 and 97.
 """
 
 import json
@@ -51,7 +52,14 @@ def main(paths):
     report("Gap between changed previews", gaps)
     report("First edit", (r["pastes"][0] for r in rows if r["pastes"]))
     report("First word retained", (r["retained"] for r in rows if r.get("retained") is not None))
+    # Separate the wait for the first edit and the final correction from the
+    # gaps between edits while dictation continues.
+    live = [
+        b - a for r in rows for a, b in zip(r["pastes"], r["pastes"][1:]) if b <= r["stop"]
+    ]
+    report("Gap between live edits", live)
     report("Stop to last edit", (r["pastes"][-1] - r["stop"] for r in rows if r["pastes"]))
+    print(sum(gap >= 1000 for gap in live), "live edit gaps of at least one second")
     edits = sum(len(r["pastes"]) for r in rows)
     print(sum(r["deleted"] for r in rows), "characters deleted in", edits, "edits")
 

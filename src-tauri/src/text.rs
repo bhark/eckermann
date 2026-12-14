@@ -70,6 +70,8 @@ pub struct Joiner {
     // the phrase being spoken: its items typed already, and the rest of its last preview
     spoken: Vec<Item>,
     previewed: Vec<Item>,
+    // how many of those untyped items also matched the preceding reading
+    agreed: usize,
     // before the phrase's first early word; its pause types the whole phrase from here again
     before_phrase: Option<Box<Joiner>>,
 }
@@ -86,6 +88,7 @@ impl Joiner {
             deleted_words: 0,
             spoken: Vec::new(),
             previewed: Vec::new(),
+            agreed: 0,
             before_phrase: None,
         }
     }
@@ -109,6 +112,7 @@ impl Joiner {
             .take()
             .map(|before| std::mem::replace(self, *before).typed);
         self.previewed.clear();
+        self.agreed = 0;
         let said = phrase.trim_end_matches(ENDS);
         if !said.is_empty() {
             self.context = said.to_string();
@@ -171,20 +175,35 @@ impl Joiner {
         punct: impl FnOnce(&[String]) -> Vec<Label>,
     ) -> (Edit, String) {
         let (items, plainly) = commands::parse_text(phrase, self.profile);
-        if self.spoken.is_empty() && !plainly {
-            // These words may still be a command. Remember them for agreement, but
-            // don't put any of them on the page until a reading is plainly text.
-            self.previewed = items;
-            return (Edit::default(), self.preview(phrase, punct));
-        }
         let from = typed_until(&self.spoken, &items);
         let agreed = items[from..]
             .iter()
             .zip(&self.previewed)
             .take_while(|(a, b)| key(a) == key(b))
             .count();
-        // the last may still grow into a command; holding two cut own recordings' WER from 4.8% to 3.8%
-        let count = if ready { agreed.saturating_sub(2) } else { 0 };
+        // A new or changing third word gives the first two fresh context. Simply
+        // repeating an identical three-word fragment can still be a false start.
+        let growing = agreed == 2
+            && matches!(
+                &items[from..],
+                [Item::Word(_), Item::Word(_), Item::Word(_), ..]
+            );
+        let short = self.spoken.is_empty() && !plainly;
+        if short && !(growing && commands::ordinary_opening(phrase, self.profile)) {
+            self.agreed = agreed;
+            self.previewed = items;
+            return (Edit::default(), self.preview(phrase, punct));
+        }
+        let count = if !ready {
+            0
+        } else if growing && (short || self.agreed >= 2) {
+            // After the opening, require agreement across three readings.
+            1
+        } else {
+            // Hold two agreed items in case the last words grow into a command.
+            agreed.saturating_sub(2)
+        };
+        self.agreed = agreed.saturating_sub(count);
         let sure = &items[from..from + count];
         let rest = &items[from + sure.len()..];
         if !sure.is_empty() && self.before_phrase.is_none() {
@@ -892,6 +911,51 @@ mod tests {
         let (edit, preview) = j.heard("Jeg gik en tur", &m);
         assert_eq!(edit.text, "Jeg");
         assert_eq!(preview, "gik en tur");
+    }
+
+    #[test]
+    fn a_new_third_word_can_release_the_first() {
+        let m = model(&[], Some('.'), NAMES);
+        for opening in ["Jeg gik", "Jeg gik i"] {
+            let mut j = joiner();
+            assert!(j.heard(opening, &m).0.is_empty());
+            let (edit, preview) = j.heard("Jeg gik en", &m);
+            assert_eq!(edit.text, "Jeg");
+            assert_eq!(preview, "gik en");
+        }
+    }
+
+    #[test]
+    fn a_short_opening_never_types_a_command_or_its_mishearing() {
+        let m = model(&[], Some('.'), NAMES);
+        for (opening, next) in [
+            ("slet slet", "slet slet igen"),
+            ("ny linjen", "ny linjen tak"),
+            ("vi går", "vi går komma"),
+            ("ny lin", "ny lin je"),
+        ] {
+            let mut j = joiner();
+            assert!(j.heard(opening, &m).0.is_empty());
+            assert!(j.heard(next, &m).0.is_empty(), "{next}");
+        }
+    }
+
+    #[test]
+    fn ongoing_text_needs_three_readings_to_release_a_word_early() {
+        let m = model(&[], Some('.'), NAMES);
+        let mut j = joiner();
+        let mut doc = String::new();
+        j.heard("Jeg gik", &m);
+        j.heard("Jeg gik en", &m).0.apply(&mut doc);
+        assert_eq!(doc, "Jeg");
+        assert!(j.heard("Jeg gik en vej", &m).0.is_empty());
+        let (edit, preview) = j.heard("Jeg gik en tur", &m);
+        edit.apply(&mut doc);
+        assert_eq!(doc, "Jeg gik");
+        assert_eq!(preview, "en tur");
+        j.next("Jeg gik en tur", true, false, &m).apply(&mut doc);
+        assert_eq!(doc, "Jeg gik en tur.");
+        assert_eq!(j.agreed, 0);
     }
 
     #[test]

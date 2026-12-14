@@ -220,11 +220,11 @@ impl Pipeline {
             return;
         };
         session.pcm.extend(self.live.recorder.stop());
-        (self.live.on_event)(Event::Recording(false));
-        if session.phrases == 0 && session.started.elapsed() < MIN_PRESS {
-            return;
+        // Keep the overlay visible through the handoff to the final transcription.
+        if session.phrases > 0 || session.started.elapsed() >= MIN_PRESS {
+            self.live.queue_phrase(session.pcm, true);
         }
-        self.live.queue_phrase(session.pcm, true);
+        (self.live.on_event)(Event::Recording(false));
     }
 
     /// Recording, or phrases still to write.

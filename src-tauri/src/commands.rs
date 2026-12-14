@@ -73,6 +73,19 @@ pub fn parse_text(phrase: &str, profile: &Profile) -> (Vec<Item>, bool) {
     (scan(&words, false, profile.commands), plainly)
 }
 
+/// A three-word opening can be written early only if the two words we already
+/// heard and the new reading both look like ordinary text.
+pub fn ordinary_opening(phrase: &str, profile: &Profile) -> bool {
+    let text = plain(phrase, profile);
+    let words: Vec<_> = text.split_whitespace().collect();
+    words.len() == 3
+        && scan(&words, true, profile.commands)
+            .iter()
+            .all(|item| matches!(item, Item::Word(_)))
+        && misheard(&words[..2], profile.commands).is_none()
+        && misheard(&words, profile.commands).is_none()
+}
+
 fn scan(words: &[&str], editing: bool, commands: &'static [Command]) -> Vec<Item> {
     let mut items = Vec::new();
     let mut rest = words;
