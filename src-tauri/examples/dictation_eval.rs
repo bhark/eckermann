@@ -15,6 +15,7 @@ use eckermann_lib::punct::Punctuator;
 use eckermann_lib::stt::Stt;
 use eckermann_lib::text::Joiner;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 const PAUSE: usize = 16_000 * 7 / 10;
@@ -177,7 +178,7 @@ fn main() -> Result<(), String> {
                 .flat_map(|step| (step..pcm.len()).step_by(step))
             {
                 let t = Instant::now();
-                let text = stt.transcribe(&pcm[..end], joiner.prompt())?;
+                let text = stt.preview(&pcm[..end], joiner.prompt(), &AtomicBool::new(false))?;
                 preview_seconds += t.elapsed().as_secs_f32();
                 previews += 1;
                 let (edit, _) = joiner.heard(&text, &mut label);

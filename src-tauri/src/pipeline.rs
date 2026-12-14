@@ -18,7 +18,10 @@ use std::time::{Duration, Instant};
 
 // shorter presses are accidental taps
 const MIN_PRESS: Duration = Duration::from_millis(300);
-const POLL: Duration = Duration::from_millis(200);
+const POLL: Duration = Duration::from_millis(100);
+// Two readings of the same half-spoken word can agree on the wrong opening.
+// Show those readings immediately, but wait for more speech to start comparing.
+const AGREE_AFTER: usize = RATE as usize * 6 / 10;
 // speechless audio beyond this is dropped, so a silent session stays small
 const MAX_SILENCE: usize = 10 * RATE as usize;
 // audio before the last speech that vad scans again, so silero's state settles first
@@ -70,6 +73,7 @@ struct Session {
 /// Speech in a session's pcm, found by scanning only the audio that may still change.
 #[derive(Default)]
 struct Heard {
+    first: Option<usize>,
     last: Option<Range<usize>>,
     // the next scan starts here; vad's verdict on the audio before is final
     from: usize,
@@ -78,8 +82,12 @@ struct Heard {
 }
 
 impl Heard {
-    fn scan(&mut self, vad: &mut Vad, pcm: &[f32]) -> Result<(), String> {
-        if let Some(found) = vad.speech(&pcm[self.from..])?.last() {
+    fn scan(&mut self, vad: &mut Vad, pcm: &[f32]) -> Result<bool, String> {
+        let (ranges, active) = vad.listen(&pcm[self.from..])?;
+        if let Some(first) = ranges.first() {
+            self.first.get_or_insert(self.from + first.start);
+        }
+        if let Some(found) = ranges.last() {
             self.last = Some(self.from + found.start..self.from + found.end);
         }
         // the last speech may still grow
@@ -88,7 +96,11 @@ impl Heard {
             .as_ref()
             .map_or(pcm.len(), |last| last.start)
             .saturating_sub(SETTLE);
-        Ok(())
+        Ok(active)
+    }
+
+    fn can_type(&self) -> bool {
+        matches!((self.first, &self.last), (Some(start), Some(last)) if last.end >= start + AGREE_AFTER)
     }
 
     /// Follows the pcm losing its first `n` samples.
@@ -98,6 +110,7 @@ impl Heard {
             .take()
             .filter(|last| last.start >= n)
             .map(|last| last.start - n..last.end - n);
+        self.first = self.last.as_ref().map(|last| last.start);
         self.from = self.from.saturating_sub(n);
         self.previewed = None;
     }
@@ -110,6 +123,9 @@ struct Live {
     jobs: mpsc::Sender<Job>,
     on_event: Arc<dyn Fn(Event) + Send + Sync>,
     pending: AtomicUsize,
+    // While the app fetches a paste, keep its successors in the preview instead of
+    // queueing edits that the final reading may already have corrected.
+    pasting: AtomicBool,
     previewing: AtomicBool,
     // a running preview would hold up a queued phrase, which replaces its text anyway
     stale_preview: AtomicBool,
@@ -157,6 +173,7 @@ impl Pipeline {
             jobs,
             on_event,
             pending: AtomicUsize::new(0),
+            pasting: AtomicBool::new(false),
             previewing: AtomicBool::new(false),
             stale_preview: AtomicBool::new(false),
         });
@@ -241,15 +258,18 @@ fn segmenter(live: &Live, wake: mpsc::Receiver<()>, vad_path: &Path) {
                 break;
             };
             session.pcm.extend(live.recorder.drain());
-            if let Err(e) = session.heard.scan(vad, &session.pcm) {
-                log::error!("vad: {e}");
-                continue;
-            }
+            let active = match session.heard.scan(vad, &session.pcm) {
+                Ok(active) => active,
+                Err(e) => {
+                    log::error!("vad: {e}");
+                    continue;
+                }
+            };
             let len = session.pcm.len();
             let pause = live.settings.lock().unwrap().pause_ms as usize * RATE as usize / 1000;
             // pause 0: write only when dictation stops
             let cut = (pause > 0)
-                .then(|| phrase_end(session.heard.last.as_ref(), len, pause))
+                .then(|| phrase_end(session.heard.last.as_ref(), len, pause, active))
                 .flatten();
             let speech_end = session.heard.last.as_ref().map(|last| last.end);
             if speech_end.is_some() {
@@ -281,7 +301,7 @@ fn segmenter(live: &Live, wake: mpsc::Receiver<()>, vad_path: &Path) {
                 let _ = live.jobs.send(Job::Preview {
                     pcm: session.pcm[from..].to_vec(),
                     // pause 0 promises nothing typed before dictation stops
-                    early: from == 0 && pause > 0,
+                    early: from == 0 && pause > 0 && session.heard.can_type(),
                 });
             }
         }
@@ -290,9 +310,14 @@ fn segmenter(live: &Live, wake: mpsc::Receiver<()>, vad_path: &Path) {
 
 /// Cut point inside the pause after the last speech, once that pause is `pause` samples long;
 /// in a long phrase, where its last speech began after a shorter one.
-fn phrase_end(last: Option<&Range<usize>>, len: usize, pause: usize) -> Option<usize> {
+fn phrase_end(
+    last: Option<&Range<usize>>,
+    len: usize,
+    pause: usize,
+    active: bool,
+) -> Option<usize> {
     let last = last?;
-    if len - last.end >= pause {
+    if !active && len - last.end >= pause {
         return Some(last.end + pause / 2);
     }
     (len >= LONG_PHRASE && last.start >= LONG_PHRASE / 2).then_some(last.start)
@@ -368,14 +393,11 @@ fn worker(live: &Live, rx: mpsc::Receiver<Job>, writes: mpsc::Sender<Write>, mod
         match job {
             Job::Warm => {}
             Job::Settle => {
-                let _ = writes.send(Write {
-                    edit: joiner.settle(),
-                    preview: Some(String::new()),
-                });
+                let _ = writes.send(Write::Settle(joiner.settle()));
             }
             Job::Preview { pcm, early } => {
                 let t = Instant::now();
-                let result = model.transcribe_unless(&pcm, joiner.prompt(), &live.stale_preview);
+                let result = model.preview(&pcm, joiner.prompt(), &live.stale_preview);
                 log::info!(
                     "previewed {:.1}s in {:.2}s",
                     pcm.len() as f32 / RATE as f32,
@@ -388,14 +410,14 @@ fn worker(live: &Live, rx: mpsc::Receiver<Job>, writes: mpsc::Sender<Write>, mod
                     Ok(text) if current => {
                         let label = |w: &[String]| labels(&punct, w);
                         let (edit, preview) = match early {
-                            true => joiner.heard(&text, label),
-                            // ponytail: speech with no gap past whisper's window types only at the pause
+                            true => joiner.partial(&text, !live.pasting.load(SeqCst), label),
                             false => (Edit::default(), joiner.preview(&text, label)),
                         };
-                        let _ = writes.send(Write {
-                            edit,
-                            preview: Some(preview),
-                        });
+                        if !edit.is_empty() {
+                            live.pasting.store(true, SeqCst);
+                            let _ = writes.send(Write::Early(edit));
+                        }
+                        (live.on_event)(Event::Preview(preview));
                     }
                     Ok(_) => {}
                     Err(_) if live.stale_preview.load(SeqCst) => {}
@@ -422,19 +444,16 @@ fn worker(live: &Live, rx: mpsc::Receiver<Job>, writes: mpsc::Sender<Write>, mod
                         kept = None;
                     }
                 }
-                let _ = writes.send(Write {
-                    edit,
-                    preview: None,
-                });
+                let _ = writes.send(Write::Phrase(edit));
             }
         }
     }
 }
 
-/// An edit for the typist, then the preview to show; none ends a phrase.
-struct Write {
-    edit: Edit,
-    preview: Option<String>,
+enum Write {
+    Early(Edit),
+    Settle(Edit),
+    Phrase(Edit),
 }
 
 /// Pastes each edit, apart from the worker: a paste waits for the app to fetch the clipboard.
@@ -442,9 +461,13 @@ fn typist(live: &Live, writes: mpsc::Receiver<Write>) {
     let mut paster = Paster::new()
         .inspect_err(|e| log::error!("clipboard: {e}"))
         .ok();
-    for Write { edit, preview } in writes {
+    for write in writes {
+        let (Write::Early(edit) | Write::Settle(edit) | Write::Phrase(edit)) = &write;
+        if matches!(write, Write::Phrase(_)) {
+            (live.on_event)(Event::Preview(String::new()));
+        }
         if !edit.is_empty() {
-            match paster.as_mut().map(|p| p.apply(&edit)) {
+            match paster.as_mut().map(|p| p.apply(edit)) {
                 Some(Ok(true)) => {}
                 Some(Ok(false)) => live.notice(text(Text::PasteByHand)),
                 Some(Err(e)) => {
@@ -457,10 +480,10 @@ fn typist(live: &Live, writes: mpsc::Receiver<Write>) {
                 }
             }
         }
-        let done = preview.is_none();
-        (live.on_event)(Event::Preview(preview.unwrap_or_default()));
-        if done {
-            live.phrase_done();
+        match write {
+            Write::Early(_) => live.pasting.store(false, SeqCst),
+            Write::Phrase(_) => live.phrase_done(),
+            Write::Settle(_) => {}
         }
     }
 }
@@ -518,24 +541,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn agreement_waits_for_speech_at_the_start_of_each_phrase() {
+        let start = 2 * RATE as usize;
+        let mut heard = Heard {
+            first: Some(start),
+            last: Some(start..start + AGREE_AFTER - 1),
+            ..Heard::default()
+        };
+        assert!(!heard.can_type());
+        heard.last = Some(start..start + AGREE_AFTER);
+        assert!(heard.can_type());
+        // A long phrase can be cut just before its last word.
+        heard.last = Some(LONG_PHRASE..LONG_PHRASE + AGREE_AFTER / 2);
+        heard.drain(LONG_PHRASE);
+        assert!(!heard.can_type());
+        heard.drain(AGREE_AFTER);
+        assert_eq!(heard.first, None);
+    }
+
+    #[test]
     fn cuts_inside_a_long_enough_pause() {
         let last = 2000..5000;
-        assert_eq!(phrase_end(Some(&last), 5799, 800), None);
-        assert_eq!(phrase_end(Some(&last), 5800, 800), Some(5400));
-        assert_eq!(phrase_end(None, 99_999, 800), None);
+        assert_eq!(phrase_end(Some(&last), 5799, 800, false), None);
+        assert_eq!(phrase_end(Some(&last), 5800, 800, false), Some(5400));
+        // The next word is audible but still too short for a Silero segment.
+        assert_eq!(phrase_end(Some(&last), 5800, 800, true), None);
+        assert_eq!(phrase_end(None, 99_999, 800, false), None);
     }
 
     #[test]
     fn cuts_a_long_phrase_where_its_last_speech_began() {
         let last = LONG_PHRASE / 2..LONG_PHRASE - 100;
-        assert_eq!(phrase_end(Some(&last), LONG_PHRASE - 1, 800), None);
+        assert_eq!(phrase_end(Some(&last), LONG_PHRASE - 1, 800, false), None);
         assert_eq!(
-            phrase_end(Some(&last), LONG_PHRASE, 800),
+            phrase_end(Some(&last), LONG_PHRASE, 800, true),
             Some(LONG_PHRASE / 2)
         );
         // one long stretch of speech has nowhere to cut
         assert_eq!(
-            phrase_end(Some(&(100..LONG_PHRASE)), LONG_PHRASE, 800),
+            phrase_end(Some(&(100..LONG_PHRASE)), LONG_PHRASE, 800, false),
             None
         );
     }

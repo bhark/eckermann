@@ -69,15 +69,24 @@ impl Stt {
     /// 16 kHz mono samples in, text out; empty when nobody spoke.
     /// `prompt` is the text just before this audio, so a phrase continues it.
     pub fn transcribe(&mut self, pcm: &[f32], prompt: &str) -> Result<String, String> {
-        self.transcribe_unless(pcm, prompt, &AtomicBool::new(false))
+        self.recognize(pcm, prompt, None)
     }
 
-    /// As `transcribe`, but fails soon after `abort` is set.
-    pub fn transcribe_unless(
+    /// One cancellable reading of an unfinished phrase.
+    pub fn preview(
         &mut self,
         pcm: &[f32],
         prompt: &str,
         abort: &AtomicBool,
+    ) -> Result<String, String> {
+        self.recognize(pcm, prompt, Some(abort))
+    }
+
+    fn recognize(
+        &mut self,
+        pcm: &[f32],
+        prompt: &str,
+        preview: Option<&AtomicBool>,
     ) -> Result<String, String> {
         if pcm.is_empty() {
             return Ok(String::new());
@@ -90,7 +99,7 @@ impl Stt {
         let mut from = 0;
         loop {
             let context = format!("{prompt} {text}");
-            let (part, end) = self.decode(&speech[from..], context.trim(), abort)?;
+            let (part, end) = self.decode(&speech[from..], context.trim(), preview)?;
             text = clean(&format!("{text} {part}"));
             // trained on one sentence per clip, edda often stops after the first
             match starts.iter().copied().find(|&s| s > from + end) {
@@ -113,7 +122,7 @@ impl Stt {
         &mut self,
         speech: &[f32],
         prompt: &str,
-        abort: &AtomicBool,
+        preview: Option<&AtomicBool>,
     ) -> Result<(String, usize), String> {
         // tokens, not set_initial_prompt: whisper-rs leaks that CString on every call
         let tokens = match prompt {
@@ -125,6 +134,15 @@ impl Stt {
         };
         let mut params = self.params.clone();
         params.set_tokens(&tokens);
+        let never = AtomicBool::new(false);
+        let abort = preview.unwrap_or(&never);
+        if preview.is_some() {
+            // More audio will arrive shortly. Avoid retries and bound repetition on
+            // short fragments to ten tokens per second, with room for a first word.
+            params.set_temperature_inc(0.0);
+            params.set_max_tokens((speech.len() / (RATE as usize / 10)).max(5) as i32);
+            params.set_audio_ctx(preview_context(speech.len(), self.ctx.n_audio_ctx()));
+        }
         // safety: the callbacks only read the filter and the flag, which outlive this call
         unsafe {
             params.set_filter_logits_callback(Some(block));
@@ -171,6 +189,19 @@ impl Stt {
     }
 }
 
+/// One encoder position per 20 ms. Always cover the entire input for alignment.
+/// Edda invented words on short Danish clips with just 128 or 256 spare positions.
+/// Round up for the encoder kernels. Zero selects the model's full context.
+fn preview_context(samples: usize, full: i32) -> i32 {
+    let frames = samples.div_ceil(RATE as usize / 50);
+    let padded = (frames + 768).next_multiple_of(64);
+    if padded < full as usize {
+        padded as i32
+    } else {
+        0
+    }
+}
+
 unsafe extern "C" fn block(
     _: *mut WhisperSysContext,
     _: *mut WhisperSysState,
@@ -209,7 +240,22 @@ impl Vad {
 
     /// Sample ranges of 16 kHz `pcm` that hold speech.
     pub fn speech(&mut self, pcm: &[f32]) -> Result<Vec<Range<usize>>, String> {
+        self.listen(pcm).map(|(ranges, _)| ranges)
+    }
+
+    /// Also tell the segmenter if another word may be starting. Silero needs 250 ms
+    /// of speech to return a segment, long enough to mistake a breath for a pause.
+    pub fn listen(&mut self, pcm: &[f32]) -> Result<(Vec<Range<usize>>, bool), String> {
         let found = self.scan(pcm)?;
+        // Check the last three 32 ms frames before rescanning gaps replaces the scores.
+        let active = !pcm.is_empty()
+            && self
+                .0
+                .probabilities()
+                .iter()
+                .rev()
+                .take(3)
+                .any(|&p| p >= 0.5);
         let mut out = Vec::new();
         for (i, range) in found.iter().enumerate() {
             out.push(range.clone());
@@ -223,7 +269,7 @@ impl Vad {
                 );
             }
         }
-        Ok(out)
+        Ok((out, active))
     }
 
     fn scan(&mut self, pcm: &[f32]) -> Result<Vec<Range<usize>>, String> {
@@ -251,6 +297,21 @@ fn clean(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_context_covers_speech_and_never_exceeds_the_model() {
+        let rate = RATE as usize;
+        assert_eq!(preview_context(rate, 1500), 832);
+        assert_eq!(preview_context(rate, 768), 0);
+        assert_eq!(preview_context(28 * rate, 1500), 0);
+        for samples in (1..=30 * rate).step_by(113) {
+            let ctx = preview_context(samples, 1500);
+            if ctx != 0 {
+                assert!(ctx < 1500 && ctx % 64 == 0);
+                assert!(ctx as usize * 320 >= samples);
+            }
+        }
+    }
 
     #[test]
     fn collapses_whitespace() {

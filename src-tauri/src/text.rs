@@ -159,8 +159,22 @@ impl Joiner {
         phrase: &str,
         punct: impl FnOnce(&[String]) -> Vec<Label>,
     ) -> (Edit, String) {
+        self.partial(phrase, true, punct)
+    }
+
+    /// Keep comparing readings while the previous paste is in flight. All untyped
+    /// words stay visible until the typist can accept another edit.
+    pub fn partial(
+        &mut self,
+        phrase: &str,
+        ready: bool,
+        punct: impl FnOnce(&[String]) -> Vec<Label>,
+    ) -> (Edit, String) {
         let (items, plainly) = commands::parse_text(phrase, self.profile);
         if self.spoken.is_empty() && !plainly {
+            // These words may still be a command. Remember them for agreement, but
+            // don't put any of them on the page until a reading is plainly text.
+            self.previewed = items;
             return (Edit::default(), self.preview(phrase, punct));
         }
         let from = typed_until(&self.spoken, &items);
@@ -170,7 +184,8 @@ impl Joiner {
             .take_while(|(a, b)| key(a) == key(b))
             .count();
         // the last may still grow into a command; holding two cut own recordings' WER from 4.8% to 3.8%
-        let sure = &items[from..from + agreed.saturating_sub(2)];
+        let count = if ready { agreed.saturating_sub(2) } else { 0 };
+        let sure = &items[from..from + count];
         let rest = &items[from + sure.len()..];
         if !sure.is_empty() && self.before_phrase.is_none() {
             self.before_phrase = Some(Box::new(self.clone()));
@@ -865,6 +880,38 @@ mod tests {
                 "{phrases:?}"
             );
         }
+    }
+
+    #[test]
+    fn remembers_short_readings_without_acting_on_possible_commands() {
+        let m = model(&[], Some('.'), NAMES);
+        let mut j = joiner();
+        for _ in 0..2 {
+            assert_eq!(j.heard("Jeg gik en", &m).0, Edit::default());
+        }
+        let (edit, preview) = j.heard("Jeg gik en tur", &m);
+        assert_eq!(edit.text, "Jeg");
+        assert_eq!(preview, "gik en tur");
+    }
+
+    #[test]
+    fn waiting_for_a_paste_keeps_words_visible_and_revisable() {
+        let m = model(&[], Some('.'), NAMES);
+        let mut j = joiner();
+        let mut doc = String::new();
+        j.heard("Jeg gik en tur", &m);
+        j.heard("Jeg gik en tur i byen", &m).0.apply(&mut doc);
+        assert_eq!(doc, "Jeg gik");
+        let (edit, preview) = j.partial("Jeg gik en tur i byen med Anne", false, &m);
+        assert!(edit.is_empty());
+        assert_eq!(preview, "en tur i byen med Anne");
+        let (edit, preview) = j.partial("Jeg gik en tur i skoven med Anne", true, &m);
+        assert_eq!(edit.text, " en");
+        assert_eq!(preview, "tur i skoven med Anne");
+        edit.apply(&mut doc);
+        j.next("Jeg gik en tur i skoven med Anne", true, false, &m)
+            .apply(&mut doc);
+        assert_eq!(doc, "Jeg gik en tur i skoven med Anne.");
     }
 
     #[test]
