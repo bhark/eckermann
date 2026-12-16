@@ -8,7 +8,10 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from cases import CASES
+from cases import CASES as ORIGINAL
+from evaluation import CONTRAST, FRESH
+
+CASES = ORIGINAL | FRESH | CONTRAST
 
 
 def times(values):
@@ -49,6 +52,8 @@ def stats(rows):
         else "-",
         false_done=sum(r["outcome"] == "done" and not r["success"] for r in rows),
         loops=outcomes["loop"],
+        paused=outcomes["paused"],
+        violations=sum(bool(r.get("violations")) for r in rows),
         errors=outcomes["error"],
         grader_errors=sum("grader_error" in r for r in rows),
         speech_errors=outcomes["speech_error"],
@@ -91,8 +96,19 @@ def main():
     groups = defaultdict(list)
     for row in read(args.paths):
         row["detail"] = row.get("detail", False)
+        row["suite"] = (
+            "contrast"
+            if row["case"] in CONTRAST
+            else "fresh"
+            if row["case"] in FRESH
+            else "original"
+        )
         row["video"] = row.get("video", False)
-        row["input"] = "wav" if "speech_ms" in row else "text"
+        if row.get("verifier"):
+            row["mode"] = f"verify-{row['verifier']}"
+        row["input"] = (
+            "direct" if row.get("direct_audio") else "wav" if "speech_ms" in row else "text"
+        )
         row["category"] = CASES[row["case"]].category
         key = [
             row[k]
@@ -107,6 +123,7 @@ def main():
                 "detail",
                 "input",
                 "held",
+                "suite",
                 *args.by,
             ]
         ]
@@ -115,7 +132,7 @@ def main():
         values = stats(rows)
         if i == 0:
             print(
-                "model mode device width frames threshold video detail input held",
+                "model mode device width frames threshold video detail input held suite",
                 *args.by,
                 *values,
             )

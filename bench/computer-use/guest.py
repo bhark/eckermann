@@ -180,18 +180,19 @@ def start(spec):
     for _ in range(150):
         try:
             win = run("xdotool", "search", "--onlyvisible", "--name", title).splitlines()[-1]
+            w, h, x, y = map(str, spec.get("geometry", (1750, 950, 70, 45)))
             run(
                 "xdotool",
                 "windowactivate",
                 win,
                 "windowsize",
                 win,
-                "1750",
-                "950",
+                w,
+                h,
                 "windowmove",
                 win,
-                "70",
-                "45",
+                x,
+                y,
             )
             time.sleep(0.35)
             if app == "writer":
@@ -200,7 +201,11 @@ def start(spec):
                     key("Escape")
                     time.sleep(0.25)
             if app in ("writer", "pad"):
+                for _ in range(spec.get("zoom", 0)):
+                    key("ctrl+plus")
                 key("ctrl+End")
+                if spec.get("prior"):
+                    paste(spec["prior"])
                 if spec.get("recent"):
                     paste(spec["recent"])
             return
@@ -233,6 +238,38 @@ def odt(path):
                 ]
             )
     return blocks
+
+
+def demonstrate(item):
+    # This fixture has a genuine edit history before the dictation paste.
+    def hit(combo):
+        run("xdotool", "key", "--delay", "5", combo)
+        time.sleep(0.021)
+
+    def read():
+        hit("ctrl+a")
+        hit("ctrl+c")
+        return sp.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=2).decode()
+
+    hit("ctrl+a")
+    paste(item["doc"])
+    if item["recent"]:
+        paste(item["recent"])
+    images = []
+    for action in item["actions"]:
+        images.append(frame(960)["image"])
+        if action["op"] == "key":
+            hit(action["key"])
+        else:
+            act(action)
+    images.append(frame(960)["image"])
+    actual = read()
+    hit("ctrl+End")
+    hit("BackSpace")
+    images.append(frame(960)["image"])
+    return dict(
+        actual=actual, spoiled=read(), frames=images, negative=dict(op="key", key="BackSpace")
+    )
 
 
 def observe(app):
@@ -274,6 +311,9 @@ if __name__ == "__main__":
             req = json.loads(line)
             if "init" in req:
                 start(req["init"])
+            elif "demo" in req:
+                print(json.dumps(demonstrate(req["demo"])), flush=True)
+                continue
             elif "action" in req:
                 act(req["action"])
             elif "observe" in req:

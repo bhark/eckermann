@@ -119,6 +119,37 @@ class LoopTests(unittest.TestCase):
         )
         self.send.assert_called_once_with(width=960)
 
+    def test_preview_requires_identical_observation(self):
+        self.send.return_value = dict(image="a", cursor=[21, 22])
+        proposal = ("a", [20, 22], dict(op="key", key="Delete"))
+        with patch("lab.plan", return_value=[dict(op="done")]) as planner:
+            outcome = play(
+                self.send, self.args, None, None, "command", "", None, self.row, proposal=proposal
+            )
+        self.assertEqual(outcome, "done")
+        planner.assert_called_once()
+        self.send.assert_called_once_with(width=960)
+
+    def test_transition_verifier_pauses(self):
+        self.args.mode = "verify"
+        self.args.threshold = 0.85
+        verifier = Mock(return_value=("incorrect", 0.98))
+        with patch("lab.plan", return_value=[dict(op="key", key="Return")]) as planner:
+            outcome = play(self.send, self.args, None, verifier, "command", "", None, self.row)
+        self.assertEqual(outcome, "paused")
+        verifier.assert_called_once()
+        planner.assert_called_once()
+
+    def test_interruption_after_planning(self):
+        token = Mock()
+        token.is_set.side_effect = [False, True]
+        with patch("lab.plan", return_value=[dict(op="key", key="Delete")]):
+            outcome = play(
+                self.send, self.args, None, None, "command", "", None, self.row, cancelled=token
+            )
+        self.assertEqual(outcome, "interrupted")
+        self.send.assert_called_once_with(width=960)
+
     def test_pointer_handoff(self):
         def pointer(send, task, frame, deadline):
             send(action=dict(op="pointer", x=5, y=6, scroll=0))

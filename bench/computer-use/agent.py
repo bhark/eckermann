@@ -8,7 +8,7 @@ import socket
 import subprocess as sp
 import time
 from contextlib import contextmanager
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 
 from fetch import MODELS, ROOT
@@ -94,13 +94,14 @@ def schema(ops):
 
 
 @contextmanager
-def server(name, device, log):
-    model = MODELS[name]
+def server(name, device, log, threads=8):
+    tuned = name.startswith("policy-")
+    model = MODELS["tiny" if tuned else name]
     weights, projector = sorted(
         (ROOT / "models" / f for f in model["files"]), key=lambda p: "mmproj" in p.name
     )
     if not weights.exists() or not projector.exists():
-        raise FileNotFoundError(f"Run fetch.py {name}")
+        raise FileNotFoundError(f"Run fetch.py {'tiny' if tuned else name}")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -128,10 +129,25 @@ def server(name, device, log):
         "--jinja",
         "--no-webui",
     ]
+    if tuned:
+        adapter = ROOT / f"{name}.gguf"
+        if not adapter.is_file():
+            raise FileNotFoundError(f"Train and export {adapter} first. See LEARNING.md")
+        args += ["--lora", str(adapter)]
     if name == "d1":
         args += ["-b", "8192", "-ub", "8192"]
     if device == "cpu":
-        args += ["-ngl", "0", "--device", "none", "--no-mmproj-offload", "-t", "8"]
+        args += [
+            "-ngl",
+            "0",
+            "--device",
+            "none",
+            "--no-mmproj-offload",
+            "-t",
+            str(threads),
+            "-tb",
+            str(threads),
+        ]
     else:
         args += ["--device", device, "-ngl", "all"]
     env = dict(os.environ, LLAMA_LOG_COLORS="never")
@@ -155,11 +171,14 @@ def server(name, device, log):
             try:
                 if post("/health").get("status") == "ok":
                     break
+            except HTTPError as exc:
+                exc.close()
             except (URLError, ConnectionError):
                 pass
             time.sleep(0.15)
         else:
             raise RuntimeError(f"could not start {name}, see server log")
+        post.tuned = tuned
         yield post, p.pid, time.monotonic() - start
     finally:
         p.terminate()
@@ -189,6 +208,12 @@ def decide(post, state, frame, choices):
 
 
 def plan(post, state, frames, mode):
+    if getattr(post, "tuned", False) is True:
+        from policy import infer
+
+        action = infer(post, state, frames[-1])
+        validate(action)
+        return [action]
     if mode == "tools":
         return tool_plan(post, state, frames)
     prompt = SYSTEM
@@ -211,6 +236,8 @@ Allowed actions and required fields: """ + json.dumps(ops)
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + f["image"]}}
         for f in frames
     ]
+    if isinstance(getattr(post, "audio", None), str):
+        content.append(dict(type="input_audio", input_audio=dict(format="wav", data=post.audio)))
     content.append({"type": "text", "text": json.dumps(state, ensure_ascii=False)})
     payload = dict(
         messages=[dict(role="system", content=prompt), dict(role="user", content=content)],

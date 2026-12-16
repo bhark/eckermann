@@ -3,6 +3,7 @@
 import base64
 import io
 import threading
+import time
 
 from PIL import Image, ImageChops
 
@@ -28,12 +29,16 @@ class Video:
         self.send, self.width = send, width
         self.trace, self.instruction = trace, instruction
         self.stop = threading.Event()
+        self.enabled = threading.Event()
+        self.enabled.set()
         self.thread = threading.Thread(target=self.sample, daemon=True)
         self.lock = threading.Lock()
         self.last = None
         self.error = None
         self.captures = 0
         self.changed = 0
+        self.latest = None
+        self.updated = time.monotonic()
 
     def grab(self):
         with self.lock:
@@ -42,8 +47,10 @@ class Video:
             frame = self.send(width=self.width)
             thumb = thumbnail(frame)
             self.captures += 1
+            self.latest = frame
             if self.last is None or difference(self.last, thumb):
                 self.last = thumb
+                self.updated = time.monotonic()
                 self.changed += 1
                 if self.trace:
                     live(self.trace.parent, frame, self.instruction)
@@ -51,10 +58,23 @@ class Video:
 
     def sample(self):
         try:
-            while not self.stop.wait(0.17):
+            while not self.stop.is_set():
+                if not self.enabled.wait(0.25):
+                    continue
+                start = time.monotonic()
                 self.grab()
+                interval = 1 / 15 if start - self.updated < 0.6 else 0.3
+                self.stop.wait(max(0, interval - (time.monotonic() - start)))
         except Exception as exc:
             self.error = exc
+
+    def settle(self, before):
+        # Wait briefly for a paint. Verify stability again before dispatch.
+        start = time.monotonic()
+        while time.monotonic() - start < 0.15:
+            time.sleep(0.025)
+            if difference(before, self.grab()[1]):
+                return
 
     def __enter__(self):
         self.thread.start()

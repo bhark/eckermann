@@ -22,7 +22,7 @@ def digest(path, sha):
 def fetch(name):
     model = MODELS[name]
     folder = ROOT / "models"
-    if name.startswith("d1-"):
+    if name.startswith("d1-") or name in ("controller", "verifier"):
         folder = folder / name
     folder.mkdir(exist_ok=True, parents=True)
     for filename, sha in model["files"].items():

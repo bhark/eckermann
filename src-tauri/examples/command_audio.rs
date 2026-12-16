@@ -1,5 +1,5 @@
 //! Transcribe a spoken instruction without applying dictation edits.
-//! command_audio da|en MODEL.bin VAD.bin FILE.wav|--mic
+//! command_audio da|en MODEL.bin VAD.bin FILE.wav|--mic|--stream
 #[path = "common/wav.rs"]
 mod wav;
 
@@ -10,7 +10,7 @@ use std::path::Path;
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [lang, model, vad, input] = args.as_slice() else {
-        return Err("expected da|en MODEL VAD WAV|--mic".into());
+        return Err("expected da|en MODEL VAD WAV|--mic|--stream".into());
     };
     let profile = match lang.as_str() {
         "da" => Language::Da,
@@ -19,6 +19,9 @@ fn main() -> Result<(), String> {
     }
     .profile();
     let mut stt = Stt::load(Path::new(model), Path::new(vad), profile)?;
+    if input == "--stream" {
+        return stream(stt, Path::new(vad));
+    }
     let samples = if input == "--mic" {
         let recorder = Recorder::new(|_| {});
         recorder.start(None)?;
@@ -36,4 +39,143 @@ fn main() -> Result<(), String> {
     }
     println!("{}", serde_json::json!({ "instruction": words }));
     Ok(())
+}
+
+/// Keep capture independent of recognition. Key edges split the audio before
+/// the hold duration is known, so a quick speaker never loses the first word.
+fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
+    use eckermann_lib::stt::Vad;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+    use std::time::Duration;
+
+    let mut vad = Vad::load(vad)?;
+    let recorder = Recorder::new(|_| {});
+    let (keys, events) = mpsc::channel();
+    let (jobs, readings) = mpsc::channel::<(&'static str, Vec<f32>, u64, u64)>();
+    let stale = Arc::new(AtomicBool::new(false));
+    let abort = stale.clone();
+    std::thread::spawn(move || {
+        for line in io::stdin().lines().map_while(Result::ok) {
+            if keys.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let worker = std::thread::spawn(move || {
+        for (kind, pcm, id, turn) in readings {
+            let words = if kind == "preview" {
+                if abort.load(Ordering::SeqCst) {
+                    continue;
+                }
+                stt.preview(&pcm, "", &abort)
+            } else {
+                stt.transcribe(&pcm, "")
+            };
+            match words {
+                Ok(words) => println!(
+                    "{}",
+                    serde_json::json!({"kind":kind,"text":words,"id":id,"turn":turn})
+                ),
+                Err(_) if kind == "preview" => {}
+                Err(err) => println!(
+                    "{}",
+                    serde_json::json!({"kind":"error","text":err,"id":id,"turn":turn})
+                ),
+            }
+        }
+    });
+    let mut pcm = Vec::new();
+    let mut active = false;
+    let mut held = false;
+    let mut previewed = 0;
+    let mut id = 0;
+    let mut turn = 0;
+    println!(r#"{{"kind":"ready"}}"#);
+    loop {
+        let signal = match events.recv_timeout(Duration::from_millis(80)) {
+            Ok(msg) => msg,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(_) => String::new(),
+        };
+        if active {
+            pcm.extend(recorder.drain());
+        }
+        let mut flush = None;
+        match signal.as_str() {
+            line if !active && line.starts_with("wav\t") => {
+                let samples = wav::read_16k_mono(&line[4..])?;
+                jobs.send(("command", samples, id, turn))
+                    .map_err(|e| e.to_string())?;
+            }
+            "start" if !active => {
+                recorder.start(None)?;
+                active = true;
+                id += 1;
+            }
+            "down" if active && !held => {
+                turn += 1;
+                flush = Some("dictation");
+                held = true;
+                previewed = 0;
+                stale.store(false, Ordering::SeqCst);
+            }
+            "release" if held => {
+                stale.store(true, Ordering::SeqCst);
+                flush = Some("command");
+                held = false;
+            }
+            "stop" | "abort" if active => {
+                stale.store(true, Ordering::SeqCst);
+                pcm.extend(recorder.stop());
+                if !held && signal == "stop" {
+                    flush = Some("dictation");
+                } else {
+                    pcm.clear();
+                }
+                active = false;
+                held = false;
+            }
+            "quit" => break,
+            "" if held && pcm.len() >= 480_000 => {
+                stale.store(true, Ordering::SeqCst);
+                recorder.stop();
+                println!(r#"{{"kind":"error","text":"Command exceeded 30 seconds"}}"#);
+                active = false;
+                held = false;
+                pcm.clear();
+            }
+            "" if held && pcm.len() >= previewed + 12_800 => {
+                previewed = pcm.len();
+                jobs.send(("preview", pcm.clone(), id, turn))
+                    .map_err(|e| e.to_string())?;
+            }
+            "" if active && !held && pcm.len() >= 8000 => {
+                let (ranges, talking) = vad.listen(&pcm)?;
+                if !talking && ranges.last().is_some_and(|r| pcm.len() - r.end > 7200)
+                    || pcm.len() >= 320_000
+                {
+                    flush = Some("dictation");
+                } else if !talking && ranges.is_empty() && pcm.len() > 16_000 {
+                    pcm.drain(..pcm.len() - 8000);
+                }
+            }
+            _ => {}
+        }
+        if let Some(kind) = flush {
+            if pcm.len() >= 1600 || kind == "command" {
+                jobs.send((kind, std::mem::take(&mut pcm), id, turn))
+                    .map_err(|e| e.to_string())?;
+            } else {
+                pcm.clear();
+            }
+        }
+    }
+    drop(jobs);
+    worker
+        .join()
+        .map_err(|_| "speech worker failed".to_string())
 }

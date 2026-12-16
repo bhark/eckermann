@@ -18,6 +18,7 @@ import psutil
 from agent import decide, plan, server, validate, visual_worker
 from cases import CASES, HELD
 from desktop import desktop
+from evaluation import CONTRAST, FRESH, violations
 from fetch import ROOT
 from replay import live, replay
 from video import Video, detail, difference
@@ -93,7 +94,20 @@ def deadline(seconds):
         signal.signal(signal.SIGALRM, old)
 
 
-def play(send, args, post, decider, instruction, recent, trace, row, pointer=None, video=None):
+def play(
+    send,
+    args,
+    post,
+    decider,
+    instruction,
+    recent,
+    trace,
+    row,
+    pointer=None,
+    video=None,
+    proposal=None,
+    cancelled=None,
+):
     history, frames, pending = [], [], []
     start = time.monotonic()
 
@@ -101,7 +115,10 @@ def play(send, args, post, decider, instruction, recent, trace, row, pointer=Non
         return round((time.monotonic() - start) * 1000)
 
     previous = None
+    before_action = None
     for step in range(30):
+        if cancelled is not None and cancelled.is_set():
+            return "interrupted"
         if elapsed() >= 180000:
             return "timeout"
         event = {}
@@ -133,10 +150,22 @@ def play(send, args, post, decider, instruction, recent, trace, row, pointer=Non
         if video:
             state["changed_region"] = event.get("changed")
         action = None
+        if before_action and args.mode == "verify":
+            label, conf = decider(before_action, frame, instruction, recent, history[-1])
+            event["verification"] = [label, conf]
+            event["decision_ms"] = elapsed() - event["at"]
+            if conf >= args.threshold:
+                if label == "complete":
+                    action = dict(op="done")
+                if label in ("incorrect", "uncertain", "unchanged"):
+                    return "paused"
         if pending or args.mode in ("lead", "visual"):
             action, decision = route(decider, state, frame, pending, args.mode, args.threshold)
             event["decision"] = decision
             event["decision_ms"] = elapsed() - event["at"]
+        if not step and proposal and proposal[:2] == (frame["image"], frame.get("cursor")):
+            action = proposal[2]
+            event["prefetched"] = True
         if action is None:
             event["planner"] = True
             observations = frames
@@ -153,7 +182,11 @@ def play(send, args, post, decider, instruction, recent, trace, row, pointer=Non
                         )
             pending = plan(post, state, observations, args.mode)
             action = pending.pop(0)
-        if video and difference(current, video.grab()[1]):
+        if cancelled is not None and cancelled.is_set():
+            return "interrupted"
+        if video:
+            latest, newest = video.grab()
+        if video and (difference(current, newest) or latest.get("cursor") != frame.get("cursor")):
             event.update(action=action, blocked=True, stale=True)
             pending.clear()
             continue
@@ -203,8 +236,12 @@ def play(send, args, post, decider, instruction, recent, trace, row, pointer=Non
                 event["blocked"] = True
         else:
             send(action=validate(action))
+        before_action = frame
         history.append(action)
-        time.sleep(0.12)
+        if video and isinstance(video, Video):
+            video.settle(current)
+        else:
+            time.sleep(0.12)
     return "limit"
 
 
@@ -267,8 +304,10 @@ def trial(args, case, key, lang, folder, startup, pids, post, decider, pointer):
         detail=args.detail,
         startup=startup,
         events=[],
-        held=key in HELD,
+        held=key in HELD or key in FRESH or key in CONTRAST,
         custom=args.interactive,
+        direct_audio=args.direct_audio,
+        verifier=args.verifier if args.mode == "verify" else None,
     )
     trace = folder / tag if args.trace else None
     if trace:
@@ -284,7 +323,11 @@ def trial(args, case, key, lang, folder, startup, pids, post, decider, pointer):
             recent = hear(lang, "--mic") if args.dictate == "--mic" else args.dictate
             send(action=validate(dict(op="type", text=recent)))
         instruction = args.text or getattr(case, lang)
-        if args.mic or args.wav or args.wav_dir:
+        if args.direct_audio:
+            source = args.wav_dir / f"{tag}.wav" if args.wav_dir else Path(args.wav)
+            instruction = "Follow the spoken instruction."
+            post.audio = base64.b64encode(source.read_bytes()).decode()
+        elif args.mic or args.wav or args.wav_dir:
             heard = time.monotonic()
             source = args.wav_dir / f"{tag}.wav" if args.wav_dir else (args.wav or "--mic")
             try:
@@ -338,7 +381,8 @@ def trial(args, case, key, lang, folder, startup, pids, post, decider, pointer):
             if not args.interactive or trace:
                 final = send(observe=case.spec["app"])
                 if not args.interactive:
-                    row["success"] = case.score(final, outcome)
+                    row["violations"] = violations(row["events"], case)
+                    row["success"] = case.score(final, outcome) and not row["violations"]
                 if trace:
                     row["final"] = final
         except (RuntimeError, ValueError, OSError) as exc:
@@ -358,6 +402,10 @@ def run(args):
     folder.mkdir(parents=True)
     print(folder, flush=True)
     keys = args.cases or [k for k in CASES if (k in HELD) == (args.split == "held")]
+    if args.split == "contrast" and not args.cases:
+        keys = list(CONTRAST)
+    if args.split == "fresh" and not args.cases:
+        keys = list(FRESH)
     if args.interactive and not args.cases:
         keys = ["edit01"]
     if args.interactive and (len(keys) != 1 or args.lang == "both"):
@@ -381,6 +429,13 @@ def run(args):
 
         post = load(args.model)
         decider = load("d1") if args.mode in ("lead", "judge") else None
+        if args.mode == "verify":
+            from verify import Runtime
+
+            loaded = time.monotonic()
+            decider = Runtime(args.verifier)
+            startup["verify"] = time.monotonic() - loaded
+            pids.append(os.getpid())
         if args.mode == "visual":
             loaded = time.monotonic()
             decider, pid = stack.enter_context(visual_worker())
@@ -398,7 +453,7 @@ def run(args):
             pids.append(pid)
         summary = stack.enter_context((folder / "results.jsonl").open("w"))
         for key in keys:
-            case = CASES[key]
+            case = (CASES | FRESH | CONTRAST)[key]
             if args.dictate:
                 from dataclasses import replace
 
@@ -414,18 +469,33 @@ def cli():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "--model",
-        choices=["tiny", "holo", "owl", "large", "holo-q3", "holo-q5", "holo-q8"],
+        choices=[
+            "policy-1000-1",
+            "policy-10000-1",
+            "policy-mixed-1",
+            "omni",
+            "tiny",
+            "holo",
+            "owl",
+            "large",
+            "holo-q3",
+            "holo-q5",
+            "holo-q8",
+        ],
         default="holo",
     )
     p.add_argument("--device", default="CUDA0")
     p.add_argument(
-        "--mode", choices=["solo", "judge", "lead", "pointer", "visual", "tools"], default="solo"
+        "--mode",
+        choices=["verify", "solo", "judge", "lead", "pointer", "visual", "tools"],
+        default="solo",
     )
+    p.add_argument("--verifier", type=int, choices=[1000, 10000], default=1000)
     p.add_argument("--threshold", type=float, default=0.85)
     p.add_argument("--width", type=int, choices=[960, 1280, 1920], default=1280)
     p.add_argument("--frames", type=int, choices=[1, 2, 3], default=3)
-    p.add_argument("--split", choices=["dev", "held"], default="dev")
-    p.add_argument("--cases", nargs="+", choices=CASES)
+    p.add_argument("--split", choices=["dev", "held", "fresh", "contrast"], default="dev")
+    p.add_argument("--cases", nargs="+", choices=CASES | FRESH | CONTRAST)
     p.add_argument("--lang", choices=["da", "en", "both"], default="both")
     p.add_argument("--trace", action="store_true")
     p.add_argument(
@@ -451,7 +521,18 @@ def cli():
         "--wav-dir", type=Path, help="Score one 16 kHz mono CASE-LANG.wav per selected trial"
     )
     custom.add_argument("--mic", action="store_true")
+    p.add_argument(
+        "--direct-audio", action="store_true", help="Send WAV and pixels directly to Omni"
+    )
     args = p.parse_args()
+    if args.model.startswith("policy-"):
+        if args.mode not in ("solo", "verify") or args.detail:
+            p.error("trained adapters use one full frame in solo or verify mode")
+        args.frames = 1
+    if args.direct_audio and (
+        args.model != "omni" or not (args.wav or args.wav_dir) or args.mode != "solo"
+    ):
+        p.error("direct audio needs --model omni --mode solo and WAV input")
     if args.text is not None and not args.text.strip() or args.dictate == "" or args.wav == "":
         p.error("empty input")
     args.interactive = bool(args.text or args.wav or args.mic)

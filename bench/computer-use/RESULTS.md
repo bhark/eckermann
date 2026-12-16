@@ -1,6 +1,55 @@
-# Local computer control trials · 16 December 2026
+# Local computer control trials
 
-**Keep control in the disposable desktop.** The best single planner completed 5 of 40 held-out commands and reported success incorrectly 15 times. It completed none of the held-out contextual edits, formatting changes or compound instructions. Even “Undo what I just dictated” could trigger unrelated typing and repeated undos. The largest model often failed to stop after reaching the requested state.
+**Keep control in the disposable desktop.** The trained controller can undo recent dictation quickly on the workstation. It often performs that same undo when asked to keep or change the text. The normal application, system shortcut and host desktop remain unchanged.
+
+## Compact controller · 17 December 2026
+
+We trained three adapters for Holo 3.1 0.8B. Each has 6,389,760 trainable parameters and exports to a 25.6 MB adapter. All runs used the Q4_K_M base, Q8 projector and one downsampled image. The mixed adapter continued training on 128 verified application demonstrations alongside editor examples. See [training and evaluation](LEARNING.md) for reproduction.
+
+The new comparison covers 120 scenarios in two languages. Each cell counts exact successes, including the stop condition. The scenarios use different prompts and documents from the demonstrations, but share applications and task families. The larger training runs followed inspection of the pilot results. Treat the suite as a development benchmark.
+
+| Task | Trials | 1,000 editor demos | 10,000 editor demos | Mixed |
+| --- | ---: | ---: | ---: | ---: |
+| Undo recent dictation | 40 | 20 | 40 | 40 |
+| Other contextual changes | 40 | 0 | 0 | 0 |
+| Basic editing | 32 | 12 | 12 | 12 |
+| Compound instructions | 32 | 8 | 2 | 1 |
+| Writer headings and tables | 32 | 0 | 0 | 12 |
+| Firefox and file manager | 32 | 0 | 0 | 17 |
+| Ask before acting | 32 | 0 | 0 | 0 |
+| **Total passed** | **240** | **40** | **54** | **82** |
+| **False completions** | **240** | **188** | **184** | **149** |
+
+The mixed controller passed 34/120 Danish and 48/120 English trials. Nine trials raised controller errors and five could not be graded. All count as failures. On the original 40 held-out trials with continuous screen sampling, it passed eight and falsely reported success on 32. The compound paragraph, heading and table task still fails.
+
+### Does it understand the correction?
+
+Four documents with identical starting content for five different requests gave 40 bilingual trials. Both 10,000-example adapters passed all eight undos and all eight replacements. Both failed every request to keep the paragraph and add a period, trim a single letter or select the text. In 20 of the 24 failed cases the mixed adapter began with Undo. This makes the 40/40 undo result insufficient for release. Future training needs competing intentions on the same initial state, more varied document structures and a new blind test.
+
+### Verification and direct audio
+
+The larger verifier trained on 97,842 transitions and classified 99.69% of 10,908 held-out transitions correctly within the same generator. That score includes simple synthetic controls. In actual closed-loop trials with the 10,000-example editor adapter, the INT8 verifier left the correct text on screen 40 times but paused unnecessarily 19 times. Only 21/40 trials finished successfully. The pilot verifier with the pilot controller passed 7/40 and falsely reported completion twice. The verifier stays off by default.
+
+On the 40 competing requests with the mixed adapter, the verifier reduced false completions from 24 to 11 and successful completions from 16 to 3. It paused 26 times. A check after an input cannot prevent the first mistaken edit.
+
+LFM3 Omni 2B Q4 passed 0/4 with text and 0/4 with direct WAV input for bilingual Save and undo probes. The sample is too small to rank speech architectures.
+
+### Resident speech and controller timing
+
+The Core Ultra 7 270K Plus and RTX 5080 ran the mixed controller and one language's recognizer together. The table shows median / p90 milliseconds from submitting a complete synthetic WAV, with the editor already open. The 20 recordings per language repeat five phrasings in different documents. The task clock includes speech and visual checks through the stop decision. It excludes speaking time and grading.
+
+| Language | Undo passed | Speech | First input | Task | Cold startup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Danish | 20/20 | 186 / 268 | 360 / 502 | 580 / 766 | 1.20 s |
+| English | 20/20 | 213 / 262 | 371 / 498 | 593 / 762 | 1.22 s |
+
+Some transcripts were wrong even when undo succeeded. Across these runs, peak sampled process RSS was 1,663 MiB and reported GPU allocation was 3,507 MiB. Whole-device memory increased by up to 4,201 MiB, including unrelated activity. The samples can miss peaks. They cannot establish a 6 GB unified-memory budget on Apple silicon.
+
+With four CPU threads for the mixed controller and accelerated speech, a single English spoken undo took 1.03 seconds to first input and 2.06 seconds to finish. Save took 7.11 seconds. With Vulkan disabled, speech alone took about 31 seconds per short command in a separate two-clip run with the editor adapter. Live microphone, key-to-action latency, battery use, weaker laptops and the 2021 M1 Pro remain unmeasured.
+
+## Initial comparison · 16 December 2026
+
+The best original single planner completed 5 of 40 held-out commands and reported success incorrectly 15 times. It completed none of the held-out contextual edits, formatting changes or compound instructions. Even “Undo what I just dictated” could trigger unrelated typing and repeated undos. The largest model often failed to stop after reaching the requested state.
 
 ## Method
 

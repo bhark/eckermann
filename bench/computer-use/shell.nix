@@ -4,6 +4,6 @@ pkgs.mkShell {
   packages = with pkgs; [
     bubblewrap xvfb-run xauth xdotool xclip openbox
     libreoffice firefox mousepad pcmanfm dbus espeak-ng sox
-    (python3.withPackages (p: [ p.pillow p.python-xlib p.odfpy p.psutil ]))
+    (python3.withPackages (p: [ p.pillow p.python-xlib p.odfpy p.psutil p.tkinter ]))
   ];
 }

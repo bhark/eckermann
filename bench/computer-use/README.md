@@ -4,6 +4,8 @@ Try an arbitrary instruction in a disposable Linux desktop. The controller gets 
 
 The experiment is independent of Eckermann's normal dictation process. It cannot be pointed at the host display. Each trial starts a fresh Xvfb screen, Openbox and an application inside Bubblewrap with private process and network namespaces, a temporary home and a private clipboard. The guest sees the read-only Nix store and the guest script. It receives input over a pipe. Application-specific setup and scoring stay on the guest side. The local inference processes and optional speech capture run outside the guest. Only use trusted weights and software. The optional localization worker imports pinned checkpoint code on the host.
 
+See [training and evaluation](LEARNING.md) for the compact controller, verifier, new test suites and timing runs. The trained controller still frequently makes the wrong edit and reports completion.
+
 ## Start here
 
 Use Linux with Nix, user namespaces, Python 3.11+, curl, a writable `/data/eckermann/computer-use` and a multimodal `llama-server` on PATH. The test machine used llama.cpp build 12977, commit `1579b02`. The decision modes need its `/v1/systemone` endpoint. Check available backends with `llama-server --list-devices`. The default GPU is CUDA0 and uses nvidia-smi for memory readings. Pass `--device cpu` for eight CPU threads and a CPU vision encoder.
@@ -25,7 +27,7 @@ Traces are opt-in. They include screenshots, transcriptions, action text, applic
 
 ## Speak a command
 
-Build the example from the repository root. It uses Eckermann's recorder, language profiles, VAD and speech recognizer. The helper exits after each utterance.
+Build the example from the repository root. It uses Eckermann's recorder, language profiles, VAD and speech recognizer. Single commands load the helper once per utterance. The focused window keeps the speech model loaded.
 
 ```sh
 export D=/data/eckermann/computer-use
@@ -41,9 +43,19 @@ Press Enter to end dictation, then speak the instruction when prompted and press
 
 For scored speech trials, use `--wav-dir DIR` with a recording named `CASE-LANG.wav` for each selected trial. For example, `--cases basic01 --lang da --wav-dir DIR` uses `DIR/basic01-da.wav`. Keep the corresponding text run as the control.
 
+### Try the focused lab window
+
+After building the speech example, run `python3 session.py --lang da` in the lab shell on a graphical Linux desktop. It expects the mixed adapter described in [training](LEARNING.md). Use `--model tiny` with just the original 0.8B model, or select `--device cpu` for CPU controller inference. Use synthetic text in this disposable editor. Closing the window discards the document.
+
+1. Tap F2 to start dictating. The editor pastes each recognized phrase.
+2. Hold F2 while speaking a command. Audio switches at key-down. Release after at least 300 ms to submit the command and resume capture. The worker queues subsequent phrases during the edit. If the controller asks a question, hold again to answer. A paused edit holds subsequent dictation until a command completes or the session resets.
+3. Tap F2 again to stop. Escape, a click in the window, another key or focus loss cancels outstanding input. A recognized standalone “stop”, “cancel” or “afbryd” during a pending command cancels the session too. Recognition can lag. Cancellation cannot reverse an input already sent.
+
+Change the key or hold duration with `--key F8 --hold-ms 450`. The binding works only inside this window. The controller starts loading at key-down and unloads after 60 seconds without jobs. GPU mode can prepare a first action from interim recognition. It can only dispatch after release if the final request, recent text, screen and pointer still match. The viewer samples up to 15 times per second while changing, slows when stable and stops background capture when off.
+
 ## Reproduce the comparison
 
-Run commands inside the lab shell. The manifest includes upstream revisions, SHA-256 digests for large files and Git blob IDs for small ones. Fetching everything takes about 36 GiB for weights alone. Downloads and run artifacts stay under the project data directory.
+Run commands inside the lab shell. The manifest includes upstream revisions, SHA-256 digests for large files and Git blob IDs for small ones. Fetch only the models being compared. Downloads and run artifacts stay under the project data directory.
 
 ```sh
 python3 fetch.py tiny holo owl large d1
@@ -68,6 +80,7 @@ The default screen is 1920×1080 with up to three 1280×720 observations and eig
 | lead | d1 chooses among a small set of common actions, waiting, completion and returning to the general planner. |
 | visual | A CPU ONNX worker also predicts the target box for clicks in the same pass. |
 | pointer | The planner delegates a described gesture to Dexter using fresh frames and cursor state. |
+| verify | A trained visual verifier checks each transition. It can pause or stop the controller. |
 
 Decision modes replan below `--threshold` (default 0.85). The threshold is experimental. It does not certify that an action is safe. For precision comparisons, fetch and select `holo-q3`, `holo-q5` or `holo-q8`. Plain `holo` is Q4_K_M. The projector stays at Q8.
 
