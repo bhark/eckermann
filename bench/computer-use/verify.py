@@ -53,7 +53,29 @@ def pairs(item):
     yield 0, n + 1, describe(cmd, txt, item["negative"]), 3
 
 
-def features(model, tokenizer, examples):
+def matched_pairs(item, siblings):
+    """Reuse real steps as mistakes under a competing request on the same document."""
+    actions = item["actions"]
+    for i, action in enumerate(actions):
+        desc = describe(item["instruction"], item["recent"], action)
+        if item.get("mistake"):
+            yield i, i, "Proposal | " + desc, 3
+            yield i, i + 1, desc, 3
+            continue
+        # An identical pair with the proposal prefix contains no future pixels.
+        yield i, i, "Proposal | " + desc, 1
+        yield i, i + 1, desc, 0 if i + 1 == len(actions) else 1
+        if i:
+            continue
+        for other in siblings:
+            if other["setup"] != item["setup"] or other["actions"][:1] == [action]:
+                continue
+            wrong = describe(other["instruction"], other["recent"], action)
+            yield i, i, "Proposal | " + wrong, 3
+            yield i, i + 1, wrong, 3
+
+
+def features(model, tokenizer, examples, matched=False):
     import torch
 
     images = []
@@ -62,10 +84,12 @@ def features(model, tokenizer, examples):
     indices = []
     labels = []
     for folder, item in examples:
+        transitions = matched_pairs(item, [row for _, row in examples]) if matched else pairs(item)
         frames = [
-            Image.open(folder / f"{i}.jpg").convert("RGB") for i in range(len(item["actions"]) + 2)
+            Image.open(folder / f"{i}.jpg").convert("RGB")
+            for i in range(len(item["actions"]) + (1 if matched else 2))
         ]
-        for a, b, text, label in pairs(item):
+        for a, b, text, label in transitions:
             key = (folder, a, b)
             if key not in lookup:
                 lookup[key] = len(images)
@@ -81,7 +105,12 @@ def features(model, tokenizer, examples):
     tokens = tokenizer(
         texts, max_length=64, truncation=True, padding="max_length", return_tensors="pt"
     )
-    t = model.text_model(input_ids=tokens.input_ids.cuda()).pooler_output
+    t = torch.cat(
+        [
+            model.text_model(input_ids=chunk).pooler_output
+            for chunk in tokens.input_ids.cuda().split(128)
+        ]
+    )
     return combine(ab[:, 0].float(), ab[:, 1].float(), t.float()), torch.tensor(
         labels, device="cuda"
     )
@@ -103,14 +132,33 @@ def train(count):
     torch.manual_seed(42)
     model = SiglipModel.from_pretrained(BASE, dtype=torch.bfloat16).eval().cuda()
     tok = AutoTokenizer.from_pretrained(BASE)
-    items = list(records(count))
-    random.Random(42).shuffle(items)
+    matched = count in ("matched", "mined")
+    if matched:
+        from intentions import TOTAL, TRAIN
+        from intentions import records as recordings
+
+        subsets = (list(recordings(TRAIN, TOTAL)), list(recordings()))
+        if count == "mined":
+            failures = [
+                (p.parent, json.loads(p.read_text()))
+                for p in sorted((ROOT / "mistakes").glob("*/record.json"))
+            ]
+            if not failures:
+                raise ValueError("Collect controller mistakes first")
+            subsets[1].extend(failures)
+    else:
+        items = list(records(count))
+        random.Random(42).shuffle(items)
+        subsets = (items[: len(items) // 10], items[len(items) // 10 :])
     sets = []
-    for subset in (items[: len(items) // 10], items[len(items) // 10 :]):
+    for subset in subsets:
         with torch.no_grad():
             chunks = []
             for j in range(0, len(subset), 16):
-                chunks.append(features(model, tok, subset[j : j + 16]))
+                chunk = subset[j : j + 16]
+                encoded = features(model, tok, chunk, matched)
+                # Oversample observed damage relative to simulated mismatches.
+                chunks.extend([encoded] * (12 if chunk[0][1].get("mistake") else 1))
                 if j % 320 == 0:
                     print("encoded", j, len(subset), flush=True)
             sets.append(tuple(torch.cat(x) for x in zip(*chunks)))
@@ -166,7 +214,11 @@ def train(count):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--count", type=int, default=1000)
-    train(p.parse_args().count)
+    variants = p.add_mutually_exclusive_group()
+    variants.add_argument("--matched", action="store_true")
+    variants.add_argument("--mined", action="store_true")
+    args = p.parse_args()
+    train("mined" if args.mined else "matched" if args.matched else args.count)
 
 
 class Runtime:
@@ -186,7 +238,7 @@ class Runtime:
         self.encoders = session(ROOT / "encoders-int8.onnx")
         self.head = session(ROOT / f"verifier-{count}/head-int8.onnx")
 
-    def __call__(self, before, after, command, recent, action):
+    def __call__(self, before, after, command, recent, action, proposal=False):
         import base64
         import io
 
@@ -194,7 +246,8 @@ class Runtime:
             return Image.open(io.BytesIO(base64.b64decode(frame["image"]))).convert("RGB")
 
         pixels = crop(decode(before), decode(after)).astype(np.float32) / 127.5 - 1
-        ids = self.tok.encode(describe(command, recent, action)).ids
+        text = describe(command, recent, action)
+        ids = self.tok.encode(("Proposal | " if proposal else "") + text).ids
         (x,) = self.encoders.run(None, dict(pixels=pixels, tokens=np.array([ids], dtype=np.int64)))
         (pred,) = self.head.run(None, dict(features=x))
         probs = np.exp(pred - pred.max())

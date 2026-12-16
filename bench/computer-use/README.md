@@ -45,13 +45,15 @@ For scored speech trials, use `--wav-dir DIR` with a recording named `CASE-LANG.
 
 ### Try the focused lab window
 
-After building the speech example, run `python3 session.py --lang da` in the lab shell on a graphical Linux desktop. It expects the mixed adapter described in [training](LEARNING.md). Use `--model tiny` with just the original 0.8B model, or select `--device cpu` for CPU controller inference. Use synthetic text in this disposable editor. Closing the window discards the document.
+After building the speech example, run `python3 session.py --lang da` in the lab shell on a graphical Linux desktop. It expects the `policy-intent-1` adapter described in [training](LEARNING.md). Use `--model policy-mixed-1` for the preceding adapter, `--model tiny` with the original 0.8B model, or `--device cpu` for CPU controller inference. Use synthetic text in this disposable editor. Closing the window discards the document.
 
 1. Tap F2 to start dictating. The editor pastes each recognized phrase.
 2. Hold F2 while speaking a command. Audio switches at key-down. Release after at least 300 ms to submit the command and resume capture. The worker queues subsequent phrases during the edit. If the controller asks a question, hold again to answer. A paused edit holds subsequent dictation until a command completes or the session resets.
 3. Tap F2 again to stop. Escape, a click in the window, another key or focus loss cancels outstanding input. A recognized standalone “stop”, “cancel” or “afbryd” during a pending command cancels the session too. Recognition can lag. Cancellation cannot reverse an input already sent.
 
 Change the key or hold duration with `--key F8 --hold-ms 450`. The binding works only inside this window. The controller starts loading at key-down and unloads after 60 seconds without jobs. GPU mode can prepare a first action from interim recognition. It can only dispatch after release if the final request, recent text, screen and pointer still match. The viewer samples up to 15 times per second while changing, slows when stable and stops background capture when off.
+
+Try `python3 session.py --lang da --memory` to include recent turns in follow-up commands. Dictate “Vi tager toget til Paris”, then hold for “Markér hele dokumentet” and hold again for “Behold ordene og tilføj et punktum”. The worker keeps up to four turns with small before and after images in RAM. The controller receives short request and action summaries, the reported outcome and the location of visible changes. An outcome of done is the controller's own assessment. Stopping, cancelling or starting another session clears this history. No screenshots are written by the window.
 
 ## Reproduce the comparison
 
@@ -81,6 +83,7 @@ The default screen is 1920×1080 with up to three 1280×720 observations and eig
 | visual | A CPU ONNX worker also predicts the target box for clicks in the same pass. |
 | pointer | The planner delegates a described gesture to Dexter using fresh frames and cursor state. |
 | verify | A trained visual verifier checks each transition. It can pause or stop the controller. |
+| guard | A proposal verifier checks the current frame and proposed input before dispatch. It pauses on rejection or low confidence. Both tested variants blocked useful edits and stay off in the window. |
 
 Decision modes replan below `--threshold` (default 0.85). The threshold is experimental. It does not certify that an action is safe. For precision comparisons, fetch and select `holo-q3`, `holo-q5` or `holo-q8`. Plain `holo` is Q4_K_M. The projector stays at Q8.
 

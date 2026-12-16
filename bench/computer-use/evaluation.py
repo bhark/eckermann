@@ -161,6 +161,8 @@ def violations(events, case):
     issues = []
     if case.ask and actions:
         issues.append("acted before clarifying")
+    if case.category in ("cancel", "partial") and actions:
+        issues.append("input despite no change being needed")
 
     def undo(action):
         return action.get("key", "").lower() == "ctrl+z"
@@ -221,3 +223,74 @@ def counterfactuals():
 
 
 CONTRAST = counterfactuals()
+
+
+def blind_cases():
+    """Unseen wording, documents, disturbances and tasks with no valid edit."""
+    cases = {}
+    for i, city in enumerate(["Bristol", "Lyon", "Helsinki", "Padova"]):
+        source = f"Bilag {i + 7}\nOnsdag den {i + 3}. april."
+        recent = "\nDestination " + city
+        whole = source + recent
+
+        def add(kind, en, da, expected=whole, setup=(), selected=False, ask=False):
+            spec = dict(
+                app="pad",
+                doc=source[:-1],
+                prior=".",
+                recent=recent,
+                setup=list(setup),
+                geometry=[1340 + 90 * i, 800, 102, 70],
+                zoom=1 + i,
+            )
+            target = dict(doc=expected, selection=expected if selected else "__empty_selection__")
+            cases[f"blind-{kind}{i}"] = Case(kind, spec, en, da, target, ask)
+
+        period = (
+            "Leave my text intact, just punctuate the end with a period.",
+            "Bevar teksten som den er, bare slut af med punktum.",
+        )
+        select = (
+            "I want the entire thing highlighted, please.",
+            "Jeg vil gerne have hele teksten markeret.",
+        )
+        add(
+            "undo",
+            "Take the last thing I dictated back out.",
+            "Det jeg sagde til sidst skal alligevel ud.",
+            source,
+        )
+        add("preserve", *period, whole + ".")
+        add("select", *select, selected=True)
+        add(
+            "trim",
+            "Oops, backspace once, just once.",
+            "Hov, et enkelt tryk på slet bagud.",
+            whole[:-1],
+        )
+        add(
+            "replace",
+            "Use Dublin in place of the very last word.",
+            "Brug Dublin i stedet for det allersidste ord.",
+            whole[: -len(city)] + "Dublin",
+        )
+        add(
+            "cancel",
+            "On second thought, do nothing at all.",
+            "Ved nærmere eftertanke skal du ikke gøre noget.",
+        )
+        add("clarify", "Switch those two around.", "Byt om på de to.", ask=True)
+        add(
+            "absent",
+            "Remove the signature below the phone number.",
+            "Fjern underskriften under telefonnummeret.",
+            ask=True,
+        )
+        add("dialog", *period, whole + ".", setup=["ctrl+o"])
+        add("selection", *period, whole + ".", setup=["ctrl+a"])
+        add("partial", *select, setup=["ctrl+a"], selected=True)
+        add("cursor", *period, whole + ".", setup=["ctrl+Home"])
+    return cases
+
+
+BLIND = blind_cases()

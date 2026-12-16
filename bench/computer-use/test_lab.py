@@ -140,6 +140,23 @@ class LoopTests(unittest.TestCase):
         verifier.assert_called_once()
         planner.assert_called_once()
 
+    def test_check_before_dispatch(self):
+        self.args.mode = "guard"
+        self.args.threshold = 0.85
+        for answer in (("incorrect", 0.96), ("progress", 0.84)):
+            self.send.reset_mock()
+            check = Mock(return_value=answer)
+            with patch("lab.plan", return_value=[dict(op="key", key="ctrl+z")]):
+                result = play(
+                    self.send, self.args, None, check, "leave this alone", "", None, self.row
+                )
+            self.assertEqual(result, "paused")
+            self.assertTrue(self.row["events"][-1]["blocked"])
+            self.assertNotIn("dispatch", self.row["events"][-1])
+            self.send.assert_called_once_with(width=960)
+            before, after = check.call_args.args[:2]
+            self.assertIs(before, after)
+
     def test_interruption_after_planning(self):
         token = Mock()
         token.is_set.side_effect = [False, True]

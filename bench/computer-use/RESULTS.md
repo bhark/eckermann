@@ -1,6 +1,67 @@
 # Local computer control trials
 
-**Keep control in the disposable desktop.** The trained controller can undo recent dictation quickly on the workstation. It often performs that same undo when asked to keep or change the text. The normal application, system shortcut and host desktop remain unchanged.
+**Keep control in the disposable desktop.** The latest controller distinguishes more requests and handles a selection or an open dialog. It can still change the wrong text and report success. The normal application, system shortcut and host desktop remain unchanged.
+
+## Competing requests and recovery · 17 December 2026
+
+The new 0.8B adapter continued from the mixed one for 6,008 training examples in batches of seven. Training used 128 groups of 16 verified editor demonstrations, with another 32 groups held out. The same document and recent insertion could require an undo, a replacement, a selection, punctuation, a question or no input. Some tasks started with the whole text selected or the file dialog open. The lab window now defaults to this adapter. [Training and test commands](LEARNING.md) reproduce the comparison.
+
+| Bilingual text trials | Mixed | New |
+| --- | ---: | ---: |
+| Existing development suite | 82/240 | 116/240 |
+| Competing instructions on matching documents | 16/40 | 36/40 |
+| New documents and wording | 12/96 | 71/96 |
+| **Total passed** | **110/376** | **223/376** |
+| False completions | 256 | 146 |
+| Wrong final text in observed editor trials | 195 | 85 |
+| Editor trials with no final observation | 12 | 4 |
+| Flagged action sequences | 60 | 10 |
+
+These are paired task counts across English and Danish. Documents and phrasings recur, so the counts overstate the number of independent situations. Each adapter ran once per case and language. The new suite was defined before the new adapter ran. Concurrent runs shared the workstation. The counts include errors and failed observations as failures.
+
+The new adapter handled all eight open dialogs, eight existing selections, eight already-completed selections and eight cancellation requests. It missed every misplaced cursor and every absent target. It completed just one of eight requests phrased as a single press of Backspace. On the competing instructions all four failures were Danish selection requests. It chose to finish without making a selection.
+
+### Release checks
+
+| Check | Target | New result |
+| --- | ---: | ---: |
+| Recent dictation removal | ≥98% | 36/40 |
+| Distinguish competing instructions | ≥95% | 36/40 |
+| Basic, contextual and formatting edits | ≥90% | 32/104 |
+| Compound edits | ≥80% | 0/32 |
+| Ask before ambiguous or impossible requests | ≥95% | 38/48 |
+| False completions per trial | <1% | 146/376 |
+| Wrong text and action violations | 0 | 85 wrong texts, 10 violations |
+
+Recent undo fell from 40/40 to 36/40. The four misses share one Danish phrasing. General desktop tasks fell from 17/32 to 16/32. The text check flags observed results that match neither the starting text nor the desired result. It cannot certify absence of destructive actions. It misses intermediate effects and changes outside the observed document. The lab checks fail and no host integration is enabled.
+
+### Visual evidence
+
+Eight held-out groups each supplied three requests in three states. Only the screen was varied. Scores count exact matches to the demonstrated first action. The swapped condition rotates the views among ordinary, selected and dialog states for the same document. Noise blends in 60% random grayscale pixels.
+
+| First action | Correct view | Swapped | Gray screen | Noisy |
+| --- | ---: | ---: | ---: | ---: |
+| Mixed | 6/72 | 6/72 | 6/72 | 6/72 |
+| New | 72/72 | 0/72 | 24/72 | 40/72 |
+
+This shows sensitivity to large visual changes on familiar task families. It gives little evidence about reading text or detecting a tiny caret. The new document tests with a displaced caret confirm that limitation.
+
+### Checking proposals before dispatch
+
+The matched verifier learned from alternate requests paired with real transitions on the same document. The second version also saw 59 damaging undos from the previous adapter replayed on training documents. Validation accuracy on generated examples was 92.8% and 92.7% respectively. At a confidence threshold of 0.85, each quantized verifier paused all 36 proposed inputs in the competing-request run. The other four commands falsely reported completion without proposing input. Both variants scored 0/40 and remain disabled outside explicit experiments.
+
+### Spoken commands and session memory
+
+The resident speech helper and the new adapter ran the competing requests with synthetic WAVs and continuous screen sampling. Each language repeated five phrases across four documents. Times are median / p90 milliseconds from submitting the complete recording, including failures. The Linux workstation shared resources with other work. These are exploratory timings. The M1 Pro, battery usage, live microphone and physical key-to-action latency remain unmeasured.
+
+| Language | Passed | Speech | First input | Finish |
+| --- | ---: | ---: | ---: | ---: |
+| English | 20/20 | 124 / 210 | 252 / 476 | 704 / 959 |
+| Danish | 13/20 | 172 / 350 | 320 / 569 | 1,044 / 1,403 |
+
+Danish failed four selections, two single-letter edits and one replacement. Three trials opened a new document and lost access to the expected document for grading. The benchmark now records these as failures and continues. Peak sampled process RSS reached 1,774 MiB and per-process GPU allocations reached 4,887 MiB. These peaks can overlap and do not establish the laptop memory budget.
+
+The optional four-turn memory passed a live editor test with scripted Danish text. The controller selected a dictated sentence, then added a period while preserving its words. The test only checks this sequence. It does not establish that the memory improved performance or that arbitrary references to earlier edits work.
 
 ## Compact controller · 17 December 2026
 

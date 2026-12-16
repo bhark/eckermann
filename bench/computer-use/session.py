@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import tkinter as tk
+from collections import deque
 from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 
@@ -18,7 +19,7 @@ from agent import plan, server, validate
 from desktop import desktop
 from fetch import ROOT
 from lab import play
-from video import Video
+from video import Video, difference, thumbnail
 
 
 class Gesture:
@@ -54,6 +55,36 @@ class Gesture:
 
 class Interrupted(Exception):
     pass
+
+
+class WorkingMemory:
+    """Keep only the current session's last few turns and their small visual snapshots."""
+
+    def __init__(self):
+        self.turns = deque(maxlen=4)
+
+    def remember(self, request, events, outcome, before, after):
+        actions = [
+            {k: v[:120] if isinstance(v, str) else v for k, v in event["action"].items()}
+            for event in events
+            if "dispatch" in event
+            and not event.get("blocked")
+            and event["action"]["op"] not in ("wait", "done")
+        ]
+        self.turns.append(
+            (dict(request=request[-200:], actions=actions[-3:], outcome=outcome), before, after)
+        )
+
+    def context(self):
+        result = []
+        for index, (turn, before, after) in enumerate(self.turns):
+            if index == len(self.turns) - 1 and turn["outcome"] == "dictated":
+                continue  # Already present in the recent dictation field.
+            entry = turn.copy()
+            if before is not None and after is not None:
+                entry["changed_region"] = difference(before, after)
+            result.append(entry)
+        return result
 
 
 def guarded(send, cancelled):
@@ -102,11 +133,12 @@ def speech(lang, output):
 class Operator:
     """Serialize actions and subsequent speech without blocking the key listener."""
 
-    def __init__(self, send, video, output, model, device):
+    def __init__(self, send, video, output, model, device, memory=False):
         self.send, self.video, self.output = send, video, output
         self.model, self.device = model, device
         self.jobs = queue.Queue()
         self.closed = threading.Event()
+        self.memory = WorkingMemory() if memory else None
         self.thread = threading.Thread(target=self.process, daemon=True)
         self.thread.start()
 
@@ -118,6 +150,8 @@ class Operator:
         stack = ExitStack()
         post = None
         candidate = None
+        unavailable = None
+        last_use = 0
         args = SimpleNamespace(width=960, frames=1, mode="solo", interactive=False, detail=False)
 
         def insert(text, token):
@@ -126,22 +160,34 @@ class Operator:
                 return
             if recent and not recent[-1].isspace() and text[0] not in " \n.,!?;:":
                 text = " " + text
+            before = self.video.grab()[1] if self.memory else None
+            if token.is_set():
+                return
             self.send(action=validate(dict(op="type", text=text)))
+            if self.memory:
+                after = self.video.grab()[1]
+                self.memory.remember(text, [], "dictated", before, after)
             recent = text
 
         try:
             while True:
-                try:
-                    job = self.jobs.get(timeout=60)
-                except queue.Empty:
+                if post is not None and time.monotonic() - last_use >= 60:
                     stack.close()
-                    post = None
+                    post = candidate = None
+                try:
+                    job = self.jobs.get(
+                        timeout=max(0.01, 60 + last_use - time.monotonic()) if post else None
+                    )
+                except queue.Empty:
                     continue
                 if job is None or self.closed.is_set():
                     return
                 kind, text, token = job
                 if kind == "reset":
                     question = recent = ""
+                    candidate = None
+                    if self.memory:
+                        self.memory.turns.clear()
                     paused = False
                     pending.clear()
                     continue
@@ -159,16 +205,37 @@ class Operator:
                 if token.is_set():
                     continue
                 if post is None:
-                    post, _, _ = stack.enter_context(
-                        server(self.model, self.device, subprocess.DEVNULL)
-                    )
+                    if not unavailable or token is not unavailable[0]:
+                        try:
+                            post, _, _ = stack.enter_context(
+                                server(self.model, self.device, subprocess.DEVNULL)
+                            )
+                            unavailable = None
+                        except (OSError, RuntimeError) as exc:
+                            unavailable = (token, str(exc))
+                    if unavailable:
+                        if kind == "command":
+                            paused = True
+                            self.output.put(
+                                dict(kind="result", text="Paused · " + unavailable[1], token=token)
+                            )
+                        continue
+                last_use = time.monotonic()
+                if token.is_set():
+                    continue
+                context = self.memory.context() if self.memory else []
                 if kind == "warm":
                     candidate = None
                     continue
                 if kind == "preview":
                     frame, _ = self.video.grab()
                     try:
-                        state = dict(instruction=question + text, last_dictation=recent, actions=[])
+                        state = dict(
+                            instruction=question + text,
+                            last_dictation=recent,
+                            actions=[],
+                            memory=context,
+                        )
                         first = plan(post, state, [frame], "solo")[0]
                         candidate = (
                             token,
@@ -182,6 +249,7 @@ class Operator:
                         candidate = None
                     continue
                 row = {"events": []}
+                before = thumbnail(self.video.latest) if self.memory and self.video.latest else None
                 request = question + text
                 question = ""
                 self.output.put(dict(kind="status", text="Acting · " + text))
@@ -205,6 +273,7 @@ class Operator:
                         video=self.video,
                         proposal=proposal,
                         cancelled=token,
+                        memory=context,
                     )
                     if token.is_set():
                         raise Interrupted()
@@ -218,6 +287,9 @@ class Operator:
                 except (ValueError, RuntimeError, OSError, TypeError, KeyError, IndexError) as exc:
                     outcome, message = "error", str(exc)
                 paused = outcome != "done"
+                if self.memory:
+                    after = thumbnail(self.video.latest) if self.video.latest else None
+                    self.memory.remember(text, row["events"], outcome, before, after)
                 if not paused:
                     recent = ""
                     for part, session in pending:
@@ -227,6 +299,8 @@ class Operator:
         except Exception as exc:
             self.output.put(dict(kind="offline", text=str(exc)))
         finally:
+            if self.memory:
+                self.memory.turns.clear()
             stack.close()
 
     def close(self):
@@ -240,7 +314,9 @@ class Window:
         self.root, self.args, self.video, self.emit, self.events = root, args, video, emit, events
         self.video.enabled.clear()
         self.gesture = Gesture(args.hold_ms / 1000)
-        self.operator = Operator(send, video, events, args.model, args.device)
+        self.operator = Operator(
+            send, video, events, args.model, args.device, getattr(args, "memory", False)
+        )
         self.turn = 0
         self.token = threading.Event()
         self.busy = False
@@ -280,6 +356,7 @@ class Window:
         self.video.enabled.clear()
         self.dictation.set()
         self.token.set()
+        self.operator.jobs.put(("reset", "", None))
         if self.ready and self.gesture.active:
             self.emit(self.gesture.abort())
         else:
@@ -299,6 +376,7 @@ class Window:
             self.release = None
         msg = self.gesture.down(time.monotonic())
         if msg:
+            self.status.set("Listening…")
             self.turn += 1
             self.token.set()
             self.token = threading.Event()
@@ -328,6 +406,7 @@ class Window:
         else:
             self.video.enabled.clear()
             self.token.set()
+            self.operator.jobs.put(("reset", "", None))
             self.busy = False
         self.emit(msg)
 
@@ -350,10 +429,10 @@ class Window:
             self.abort()
             self.detail.set(text)
         elif kind == "result":
-            if event["token"] is self.token:
+            if event["token"] is self.token and not self.token.is_set():
                 self.busy = False
                 self.detail.set(text)
-        elif kind == "status":
+        elif kind == "status" and self.gesture.active:
             self.detail.set(text)
         elif kind == "command":
             if self.token.is_set():
@@ -373,6 +452,8 @@ class Window:
                     self.abort()
                 else:
                     self.operator.jobs.put((kind, text, self.dictation))
+                    if not self.gesture.active:
+                        self.operator.jobs.put(("reset", "", None))
 
     def refresh(self):
         while not self.events.empty():
@@ -381,6 +462,8 @@ class Window:
             self.status.set(
                 "Command"
                 if self.gesture.held(time.monotonic())
+                else "Listening…"
+                if self.gesture.active and self.gesture.start is not None
                 else "Dictating"
                 if self.gesture.active
                 else "Off"
@@ -402,10 +485,22 @@ def main():
     parser.add_argument("--lang", choices=["da", "en"], default="da")
     parser.add_argument(
         "--model",
-        choices=["policy-1000-1", "policy-10000-1", "policy-mixed-1", "tiny", "holo"],
-        default="policy-mixed-1",
+        choices=[
+            "policy-1000-1",
+            "policy-10000-1",
+            "policy-mixed-1",
+            "policy-intent-1",
+            "tiny",
+            "holo",
+        ],
+        default="policy-intent-1",
     )
     parser.add_argument("--device", default="CUDA0")
+    parser.add_argument(
+        "--memory",
+        action="store_true",
+        help="Include recent turns and visual changes during the active session",
+    )
     args = parser.parse_args()
     if args.hold_ms < 100:
         parser.error("Use a hold threshold of at least 100 ms")

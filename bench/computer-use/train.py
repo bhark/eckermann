@@ -123,7 +123,25 @@ def application_rows():
                 )
 
 
-def train(count, epochs, size, mixed):
+def intention_rows(rng):
+    from intentions import records as matched
+
+    for folder, item in matched():
+        # A previous select-all leaves exactly the same state as the disturbed fixture.
+        if item["setup"] == ["ctrl+a"] and rng.random() < 0.5:
+            previous = json.loads((folder.parent / "select" / "record.json").read_text())
+            item["memory"] = [
+                dict(request=previous["instruction"], actions=previous["actions"], outcome="done")
+            ]
+        for i, (query, act) in enumerate(samples(item)):
+            yield (
+                folder / f"{i}.jpg",
+                query,
+                json.dumps(act, ensure_ascii=False, separators=(",", ":")),
+            )
+
+
+def train(count, epochs, size, mixed, intentions=False):
     torch.manual_seed(42)
     rng = random.Random(42)
     path = ROOT / "models/controller"
@@ -135,19 +153,29 @@ def train(count, epochs, size, mixed):
         lora_alpha=32,
         target_modules=r".*language_model.layers.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(up_proj|down_proj|gate_proj))",
     )
-    if mixed:
-        model = PeftModel.from_pretrained(model, ROOT / f"policy-{count}-1", is_trainable=True)
+    if mixed or intentions:
+        base = "mixed" if intentions else str(count)
+        model = PeftModel.from_pretrained(model, ROOT / f"policy-{base}-1", is_trainable=True)
     else:
         model = get_peft_model(model, config)
     model.train()
     model.print_trainable_parameters()
     optimizer = torch.optim.AdamW(
         (p for p in model.parameters() if p.requires_grad),
-        lr=0.0001 if mixed else 0.0002,
+        lr=0.0001 if mixed or intentions else 0.0002,
         fused=True,
     )
     data = list(rows(count) if count <= 1000 else expanded_rows(count, rng))
-    if mixed:
+    if intentions:
+        apps = list(application_rows())
+        if not apps:
+            raise ValueError("Collect application demonstrations first")
+        data = (
+            rng.sample(data, 800)
+            + rng.sample(apps, min(len(apps), 600))
+            + list(intention_rows(rng))
+        )
+    elif mixed:
         apps = list(application_rows())
         if not apps:
             raise ValueError("Collect application demonstrations first")
@@ -178,7 +206,7 @@ def train(count, epochs, size, mixed):
                     torch.cuda.max_memory_allocated() // 2**20,
                     flush=True,
                 )
-        name = "mixed" if mixed else str(count)
+        name = "intent" if intentions else "mixed" if mixed else str(count)
         model.save_pretrained(ROOT / f"policy-{name}-{epoch + 1}")
 
 
@@ -187,10 +215,16 @@ if __name__ == "__main__":
     p.add_argument("--count", type=int, default=1000)
     p.add_argument("--epochs", type=int, default=1)
     p.add_argument("--batch", type=int, default=8)
-    p.add_argument(
+    continuation = p.add_mutually_exclusive_group()
+    continuation.add_argument(
+        "--intentions",
+        action="store_true",
+        help="Continue mixed training with matched requests and recovery examples",
+    )
+    continuation.add_argument(
         "--mixed",
         action="store_true",
         help="Continue a saved adapter on app demonstrations and matched editor replay",
     )
     a = p.parse_args()
-    train(a.count, a.epochs, a.batch, a.mixed)
+    train(a.count, a.epochs, a.batch, a.mixed, a.intentions)

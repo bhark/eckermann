@@ -208,6 +208,9 @@ def start(spec):
                     paste(spec["prior"])
                 if spec.get("recent"):
                     paste(spec["recent"])
+                for combo in spec.get("setup", []):
+                    key(combo)
+                    time.sleep(0.35 if combo == "ctrl+o" else 0.08)
             return
         except sp.CalledProcessError:
             time.sleep(0.1)
@@ -255,14 +258,24 @@ def demonstrate(item):
     paste(item["doc"])
     if item["recent"]:
         paste(item["recent"])
+    for combo in item.get("setup", []):
+        hit(combo)
+        time.sleep(0.35 if combo == "ctrl+o" else 0.06)
     images = []
     for action in item["actions"]:
         images.append(frame(960)["image"])
         if action["op"] == "key":
             hit(action["key"])
+            if action["key"] == "Escape":
+                time.sleep(0.16)
         else:
             act(action)
     images.append(frame(960)["image"])
+    if item.get("check_selection"):
+        clipboard("__empty_selection__")
+        hit("ctrl+c")
+        selection = run("xclip", "-selection", "clipboard", "-o")
+        return dict(actual=read(), selection=selection, frames=images)
     actual = read()
     hit("ctrl+End")
     hit("BackSpace")

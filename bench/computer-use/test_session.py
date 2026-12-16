@@ -12,13 +12,59 @@ from unittest.mock import Mock, patch
 
 from demonstrations import example
 from desktop import desktop
-from evaluation import FRESH, violations
+from evaluation import BLIND, FRESH, violations
+from gates import SUITES, evaluate
+from intentions import group
 from policy import samples
-from session import Gesture, Interrupted, Operator, Window, guarded
+from session import Gesture, Interrupted, Operator, Window, WorkingMemory, guarded
 from video import Video
 
 
 class Switching(unittest.TestCase):
+    def test_memory_is_bounded_and_excludes_blocked_actions(self):
+        history = WorkingMemory()
+        for i in range(6):
+            history.remember(
+                str(i),
+                [
+                    dict(dispatch=1, action=dict(op="key", key="Return")),
+                    dict(dispatch=2, blocked=True, action=dict(op="key", key="Delete")),
+                ],
+                "interrupted",
+                None,
+                None,
+            )
+        context = history.context()
+        self.assertEqual([turn["request"] for turn in context], ["2", "3", "4", "5"])
+        self.assertEqual(context[-1]["actions"], [dict(op="key", key="Return")])
+        history.remember("spoken", [], "dictated", None, None)
+        self.assertEqual(len(history.context()), 3)
+
+    def test_memory_is_passed_and_cleared_on_reset(self):
+        @contextmanager
+        def model(*unused):
+            yield Mock(), 0, 0
+
+        events = queue.Queue()
+        with patch("session.server", model), patch("session.play", return_value="done") as mock:
+            operator = Operator(
+                Mock(), SimpleNamespace(latest=None), events, "policy-intent-1", "cpu", True
+            )
+            try:
+                for pos, request in enumerate(["select all", "actually, keep it", "new session"]):
+                    if pos == 2:
+                        operator.jobs.put(("reset", "", None))
+                    operator.jobs.put(("command", request, threading.Event()))
+                    self.assertEqual(events.get(timeout=2)["kind"], "status")
+                    self.assertEqual(events.get(timeout=2)["kind"], "result")
+                self.assertEqual(
+                    mock.call_args_list[1].kwargs["memory"][0]["request"], "select all"
+                )
+                self.assertEqual(mock.call_args_list[2].kwargs["memory"], [])
+            finally:
+                operator.close()
+            self.assertFalse(operator.memory.context())
+
     def test_tap_and_hold(self):
         g = Gesture()
         self.assertIsNone(g.down(0))
@@ -58,15 +104,36 @@ class Switching(unittest.TestCase):
             desktop(dict(app="pad", doc=""), subprocess.DEVNULL) as send,
             Video(send, 960, None, "") as video,
         ):
-            operator = Operator(send, video, events, "policy-mixed-1", "CUDA0")
+            operator = Operator(send, video, events, "policy-intent-1", "CUDA0")
             try:
                 token = threading.Event()
                 for phrase in ("Kære Mette.", "Tak for brevet."):
                     operator.jobs.put(("dictation", phrase, token))
                 operator.jobs.put(("command", "Fortryd det jeg lige dikterede.", token))
-                self.assertEqual(events.get(timeout=20)["kind"], "status")
-                self.assertEqual(events.get(timeout=20)["kind"], "result")
+                self.assertEqual((event := events.get(timeout=20))["kind"], "status", event)
+                self.assertEqual((event := events.get(timeout=20))["kind"], "result", event)
                 self.assertEqual(send(observe="pad")["doc"], "Kære Mette.")
+            finally:
+                operator.close()
+
+    @unittest.skipUnless(os.getenv("LAB_MODEL"), "requires CUDA and a trained adapter")
+    def test_followup_with_selection(self):
+        events = queue.Queue()
+        with (
+            desktop(dict(app="pad", doc=""), subprocess.DEVNULL) as send,
+            Video(send, 960, None, "") as video,
+        ):
+            operator = Operator(send, video, events, "policy-intent-1", "CUDA0", memory=True)
+            try:
+                token = threading.Event()
+                operator.jobs.put(("dictation", "Vi tager toget til Paris", token))
+                for request in ("Markér hele dokumentet", "Behold ordene og tilføj et punktum"):
+                    operator.jobs.put(("command", request, token))
+                    self.assertEqual((event := events.get(timeout=20))["kind"], "status", event)
+                    self.assertEqual((event := events.get(timeout=20))["kind"], "result", event)
+                turns = operator.memory.context()
+                self.assertIn(dict(op="key", key="ctrl+a"), turns[-2]["actions"])
+                self.assertEqual(send(observe="pad")["doc"], "Vi tager toget til Paris.")
             finally:
                 operator.close()
 
@@ -100,6 +167,22 @@ class Switching(unittest.TestCase):
                         break
                     time.sleep(0.01)
                 send.assert_called_once_with(action={"op": "type", "text": "next"})
+            finally:
+                operator.close()
+
+    def test_controller_load_failure_retries_on_next_hold(self):
+        events = queue.Queue()
+        with patch("session.server", side_effect=RuntimeError("busy")) as server:
+            operator = Operator(Mock(), None, events, "policy-intent-1", "cpu")
+            try:
+                for _ in range(2):
+                    token = threading.Event()
+                    operator.jobs.put(("warm", "", token))
+                    operator.jobs.put(("command", "edit", token))
+                    result = events.get(timeout=2)
+                    self.assertIs(result["token"], token)
+                    self.assertIn("Paused", result["text"])
+                self.assertEqual(server.call_count, 2)
             finally:
                 operator.close()
 
@@ -138,6 +221,43 @@ class Switching(unittest.TestCase):
 
 
 class Learning(unittest.TestCase):
+    def test_contrasting_requests_and_disturbances(self):
+        tasks = list(group(0))
+        self.assertEqual(len(tasks), 16)
+        self.assertEqual(len({(t["doc"], t["recent"]) for t in tasks}), 1)
+        by_kind = {t["kind"]: t for t in tasks}
+        self.assertEqual(list(samples(by_kind["unclear"]))[0][1]["op"], "ask")
+        self.assertEqual(list(samples(by_kind["cancel"]))[0][1]["op"], "done")
+        self.assertEqual(by_kind["selection"]["instruction"], by_kind["period"]["instruction"])
+        self.assertNotEqual(by_kind["selection"]["actions"], by_kind["period"]["actions"])
+        self.assertEqual(len(BLIND), 48)
+        self.assertTrue(
+            violations(
+                [dict(action=dict(op="key", key="ctrl+a"), dispatch=1)], BLIND["blind-partial0"]
+            )
+        )
+
+    def test_gates_require_exact_coverage(self):
+        rows = [
+            dict(
+                case=key,
+                lang=lang,
+                model="example",
+                final=case.expected,
+                success=True,
+                outcome="ask" if case.ask else "done",
+            )
+            for key, case in SUITES.items()
+            for lang in ("da", "en")
+        ]
+        self.assertTrue(evaluate(rows)["lab_pass"])
+        with self.assertRaises(ValueError):
+            evaluate(rows[:-1])
+        with self.assertRaises(ValueError):
+            evaluate(rows + [rows[0]])
+        rows[0]["final"] = dict(doc="collateral edit")
+        self.assertFalse(evaluate(rows)["lab_pass"])
+
     def test_demo_has_no_future_data(self):
         record = example(8)
         record["goal"] = "secret"

@@ -55,9 +55,15 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
     let mut vad = Vad::load(vad)?;
     let recorder = Recorder::new(|_| {});
     let (keys, events) = mpsc::channel();
-    let (jobs, readings) = mpsc::channel::<(&'static str, Vec<f32>, u64, u64)>();
-    let stale = Arc::new(AtomicBool::new(false));
-    let abort = stale.clone();
+    struct Reading {
+        kind: &'static str,
+        pcm: Vec<f32>,
+        id: u64,
+        turn: u64,
+        preview: Option<Arc<AtomicBool>>,
+    }
+    let (jobs, readings) = mpsc::channel::<Reading>();
+    let mut stale = Arc::new(AtomicBool::new(false));
     std::thread::spawn(move || {
         for line in io::stdin().lines().map_while(Result::ok) {
             if keys.send(line).is_err() {
@@ -66,8 +72,15 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
         }
     });
     let worker = std::thread::spawn(move || {
-        for (kind, pcm, id, turn) in readings {
-            let words = if kind == "preview" {
+        for Reading {
+            kind,
+            pcm,
+            id,
+            turn,
+            preview,
+        } in readings
+        {
+            let words = if let Some(abort) = preview {
                 if abort.load(Ordering::SeqCst) {
                     continue;
                 }
@@ -108,8 +121,14 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
         match signal.as_str() {
             line if !active && line.starts_with("wav\t") => {
                 let samples = wav::read_16k_mono(&line[4..])?;
-                jobs.send(("command", samples, id, turn))
-                    .map_err(|e| e.to_string())?;
+                jobs.send(Reading {
+                    kind: "command",
+                    pcm: samples,
+                    id,
+                    turn,
+                    preview: None,
+                })
+                .map_err(|e| e.to_string())?;
             }
             "start" if !active => {
                 recorder.start(None)?;
@@ -121,7 +140,6 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
                 flush = Some("dictation");
                 held = true;
                 previewed = 0;
-                stale.store(false, Ordering::SeqCst);
             }
             "release" if held => {
                 stale.store(true, Ordering::SeqCst);
@@ -150,8 +168,17 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
             }
             "" if held && pcm.len() >= previewed + 12_800 => {
                 previewed = pcm.len();
-                jobs.send(("preview", pcm.clone(), id, turn))
-                    .map_err(|e| e.to_string())?;
+                // A later hold must never reactivate a cancelled preview.
+                stale.store(true, Ordering::SeqCst);
+                stale = Arc::new(AtomicBool::new(false));
+                jobs.send(Reading {
+                    kind: "preview",
+                    pcm: pcm.clone(),
+                    id,
+                    turn,
+                    preview: Some(stale.clone()),
+                })
+                .map_err(|e| e.to_string())?;
             }
             "" if active && !held && pcm.len() >= 8000 => {
                 let (ranges, talking) = vad.listen(&pcm)?;
@@ -167,13 +194,20 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
         }
         if let Some(kind) = flush {
             if pcm.len() >= 1600 || kind == "command" {
-                jobs.send((kind, std::mem::take(&mut pcm), id, turn))
-                    .map_err(|e| e.to_string())?;
+                jobs.send(Reading {
+                    kind,
+                    pcm: std::mem::take(&mut pcm),
+                    id,
+                    turn,
+                    preview: None,
+                })
+                .map_err(|e| e.to_string())?;
             } else {
                 pcm.clear();
             }
         }
     }
+    stale.store(true, Ordering::SeqCst);
     drop(jobs);
     worker
         .join()

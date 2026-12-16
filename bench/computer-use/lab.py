@@ -18,7 +18,7 @@ import psutil
 from agent import decide, plan, server, validate, visual_worker
 from cases import CASES, HELD
 from desktop import desktop
-from evaluation import CONTRAST, FRESH, violations
+from evaluation import BLIND, CONTRAST, FRESH, violations
 from fetch import ROOT
 from replay import live, replay
 from video import Video, detail, difference
@@ -107,6 +107,7 @@ def play(
     video=None,
     proposal=None,
     cancelled=None,
+    memory=None,
 ):
     history, frames, pending = [], [], []
     start = time.monotonic()
@@ -147,6 +148,8 @@ def play(
             "actions": history[-8:],
             "observations": "Oldest first. Last screenshot is current.",
         }
+        if memory:
+            state["memory"] = memory
         if video:
             state["changed_region"] = event.get("changed")
         action = None
@@ -184,6 +187,13 @@ def play(
             action = pending.pop(0)
         if cancelled is not None and cancelled.is_set():
             return "interrupted"
+        if args.mode == "guard" and action["op"] not in ("wait", "done", "ask"):
+            started = elapsed()
+            label, conf = decider(frame, frame, instruction, recent, action, proposal=True)
+            event.update(proposal_check=[label, conf], decision_ms=elapsed() - started)
+            if label != "progress" or conf < args.threshold:
+                event.update(action=action, blocked=True)
+                return "paused"
         if video:
             latest, newest = video.grab()
         if video and (difference(current, newest) or latest.get("cursor") != frame.get("cursor")):
@@ -304,10 +314,10 @@ def trial(args, case, key, lang, folder, startup, pids, post, decider, pointer):
         detail=args.detail,
         startup=startup,
         events=[],
-        held=key in HELD or key in FRESH or key in CONTRAST,
+        held=key in HELD or key in FRESH or key in CONTRAST or key in BLIND,
         custom=args.interactive,
         direct_audio=args.direct_audio,
-        verifier=args.verifier if args.mode == "verify" else None,
+        verifier=args.verifier if args.mode in ("verify", "guard") else None,
     )
     trace = folder / tag if args.trace else None
     if trace:
@@ -402,6 +412,8 @@ def run(args):
     folder.mkdir(parents=True)
     print(folder, flush=True)
     keys = args.cases or [k for k in CASES if (k in HELD) == (args.split == "held")]
+    if args.split == "blind" and not args.cases:
+        keys = list(BLIND)
     if args.split == "contrast" and not args.cases:
         keys = list(CONTRAST)
     if args.split == "fresh" and not args.cases:
@@ -429,7 +441,7 @@ def run(args):
 
         post = load(args.model)
         decider = load("d1") if args.mode in ("lead", "judge") else None
-        if args.mode == "verify":
+        if args.mode in ("verify", "guard"):
             from verify import Runtime
 
             loaded = time.monotonic()
@@ -453,7 +465,7 @@ def run(args):
             pids.append(pid)
         summary = stack.enter_context((folder / "results.jsonl").open("w"))
         for key in keys:
-            case = (CASES | FRESH | CONTRAST)[key]
+            case = (CASES | FRESH | CONTRAST | BLIND)[key]
             if args.dictate:
                 from dataclasses import replace
 
@@ -473,6 +485,7 @@ def cli():
             "policy-1000-1",
             "policy-10000-1",
             "policy-mixed-1",
+            "policy-intent-1",
             "omni",
             "tiny",
             "holo",
@@ -487,15 +500,15 @@ def cli():
     p.add_argument("--device", default="CUDA0")
     p.add_argument(
         "--mode",
-        choices=["verify", "solo", "judge", "lead", "pointer", "visual", "tools"],
+        choices=["verify", "guard", "solo", "judge", "lead", "pointer", "visual", "tools"],
         default="solo",
     )
-    p.add_argument("--verifier", type=int, choices=[1000, 10000], default=1000)
+    p.add_argument("--verifier", choices=["1000", "10000", "matched", "mined"])
     p.add_argument("--threshold", type=float, default=0.85)
     p.add_argument("--width", type=int, choices=[960, 1280, 1920], default=1280)
     p.add_argument("--frames", type=int, choices=[1, 2, 3], default=3)
-    p.add_argument("--split", choices=["dev", "held", "fresh", "contrast"], default="dev")
-    p.add_argument("--cases", nargs="+", choices=CASES | FRESH | CONTRAST)
+    p.add_argument("--split", choices=["dev", "held", "fresh", "contrast", "blind"], default="dev")
+    p.add_argument("--cases", nargs="+", choices=CASES | FRESH | CONTRAST | BLIND)
     p.add_argument("--lang", choices=["da", "en", "both"], default="both")
     p.add_argument("--trace", action="store_true")
     p.add_argument(
@@ -525,9 +538,13 @@ def cli():
         "--direct-audio", action="store_true", help="Send WAV and pixels directly to Omni"
     )
     args = p.parse_args()
+    if args.mode == "guard" and args.verifier not in (None, "matched", "mined"):
+        p.error("guard requires the matched proposal verifier")
+    if not args.verifier:
+        args.verifier = "matched" if args.mode == "guard" else "1000"
     if args.model.startswith("policy-"):
-        if args.mode not in ("solo", "verify") or args.detail:
-            p.error("trained adapters use one full frame in solo or verify mode")
+        if args.mode not in ("solo", "verify", "guard") or args.detail:
+            p.error("trained adapters use one full frame in solo, guard or verify mode")
         args.frames = 1
     if args.direct_audio and (
         args.model != "omni" or not (args.wav or args.wav_dir) or args.mode != "solo"

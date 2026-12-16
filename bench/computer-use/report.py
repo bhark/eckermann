@@ -9,9 +9,9 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from cases import CASES as ORIGINAL
-from evaluation import CONTRAST, FRESH
+from evaluation import BLIND, CONTRAST, FRESH
 
-CASES = ORIGINAL | FRESH | CONTRAST
+CASES = ORIGINAL | FRESH | CONTRAST | BLIND
 
 
 def times(values):
@@ -97,7 +97,9 @@ def main():
     for row in read(args.paths):
         row["detail"] = row.get("detail", False)
         row["suite"] = (
-            "contrast"
+            "blind"
+            if row["case"] in BLIND
+            else "contrast"
             if row["case"] in CONTRAST
             else "fresh"
             if row["case"] in FRESH
@@ -105,7 +107,7 @@ def main():
         )
         row["video"] = row.get("video", False)
         if row.get("verifier"):
-            row["mode"] = f"verify-{row['verifier']}"
+            row["mode"] = f"{row['mode']}-{row['verifier']}"
         row["input"] = (
             "direct" if row.get("direct_audio") else "wav" if "speech_ms" in row else "text"
         )

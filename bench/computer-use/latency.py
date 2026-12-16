@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from agent import server
 from cases import CASES
 from desktop import desktop
-from evaluation import FRESH, violations
+from evaluation import CONTRAST, FRESH, violations
 from fetch import ROOT
 from lab import play, sampling
 from video import Video
@@ -46,6 +46,8 @@ def measure_session(args):
     cases = {key: CASES[key] for key in ("edit01", "edit02", "basic01")}
     if args.recent:
         cases = {key: case for key, case in FRESH.items() if case.category == "recent"}
+    elif args.contrast:
+        cases = CONTRAST
     wavs = {}
     for key, case in cases.items():
         if key == "edit01":
@@ -99,23 +101,38 @@ def measure_session(args):
                                 )
                             row["heard"] = instruction
                             row["speech_ms"] = round((time.monotonic() - then) * 1000)
-                            row["outcome"] = (
-                                play(
-                                    send,
-                                    opts,
-                                    post,
-                                    None,
-                                    instruction,
-                                    case.spec["recent"],
-                                    None,
-                                    row,
-                                    video=video,
+                            try:
+                                row["outcome"] = (
+                                    play(
+                                        send,
+                                        opts,
+                                        post,
+                                        None,
+                                        instruction,
+                                        case.spec["recent"],
+                                        None,
+                                        row,
+                                        video=video,
+                                    )
+                                    if instruction
+                                    else "speech_error"
                                 )
-                                if instruction
-                                else "speech_error"
-                            )
+                            except (
+                                ValueError,
+                                RuntimeError,
+                                KeyError,
+                                IndexError,
+                                TypeError,
+                                OSError,
+                            ) as exc:
+                                row.update(outcome="error", error=str(exc))
                             row["ms"] = round((time.monotonic() - then) * 1000)
-                        state = send(observe=case.spec["app"])
+                        try:
+                            state = send(observe=case.spec["app"])
+                        except (RuntimeError, ValueError, OSError) as exc:
+                            # The controller may have switched away from the test document.
+                            row["grader_error"] = str(exc)
+                            state = None
                         row["violations"] = violations(row["events"], case)
                         row["success"] = case.score(state, row["outcome"]) and not row["violations"]
                         used = device_memory()
@@ -140,12 +157,16 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(
         "--model",
-        choices=["policy-1000-1", "policy-10000-1", "policy-mixed-1"],
+        choices=["policy-1000-1", "policy-10000-1", "policy-mixed-1", "policy-intent-1"],
         default="policy-mixed-1",
     )
     p.add_argument("--device", default="cpu")
     p.add_argument("--threads", type=int, choices=[4, 8], default=4)
     p.add_argument("--lang", choices=["da", "en"], default="en")
     p.add_argument("--synthetic", action="store_true", help="Generate fixture audio with eSpeak NG")
-    p.add_argument("--recent", action="store_true", help="Run the twenty recent dictation cases")
+    subset = p.add_mutually_exclusive_group()
+    subset.add_argument(
+        "--recent", action="store_true", help="Run the twenty recent dictation cases"
+    )
+    subset.add_argument("--contrast", action="store_true", help="Run the twenty competing requests")
     measure_session(p.parse_args())
