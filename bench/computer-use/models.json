@@ -1,0 +1,177 @@
+{
+  "tiny": {
+    "repo": "mradermacher/Holo-3.1-0.8B-GGUF",
+    "rev": "a78bdf3064781ab564fcc7e189bd49765809820b",
+    "files": {
+      "Holo-3.1-0.8B.Q4_K_M.gguf": "b591d94d48d425170057668d35531db1f5556384f41b172009656b58b110df15",
+      "Holo-3.1-0.8B.mmproj-Q8_0.gguf": "edef9f77b4432a046c6585dcaec76c8ac48f56f0d975e5e4f02bb9b38090c62e"
+    }
+  },
+  "holo": {
+    "repo": "prithivMLmods/Holo-3.1-4B-GGUF",
+    "rev": "c34254d35dd0f02af73f3e804abfcbc24cb0bb8a",
+    "files": {
+      "Holo-3.1-4B.Q4_K_M.gguf": "44eaed360316d00fb66c2df346b3e307e8539aa08bb2ffca9a368fabfdfdab12",
+      "Holo-3.1-4B.mmproj-q8_0.gguf": "5118fd0455a94250a52ef741d5c3c836a6187e0ca18f851caf4abd746769aeac"
+    }
+  },
+  "owl": {
+    "repo": "mradermacher/GUI-Owl-1.5-4B-Instruct-GGUF",
+    "rev": "f77e8a457158e773d9f3135ff0cac5811878d3b7",
+    "files": {
+      "GUI-Owl-1.5-4B-Instruct.Q4_K_M.gguf": "8e1793b69bb4064671ab6529b43f5b943850f73a9244ad139c16e93a44709232",
+      "GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf": "b705d940e9b7f212235a16c9c4b8cc9dd9053a1ccf549b99fc069a0ae694b073"
+    }
+  },
+  "d1": {
+    "repo": "LiquidAI/d1-2B-GGUF",
+    "rev": "4a181094d1b6addfaa3a0956f78e7ab2aa406a0c",
+    "files": {
+      "d1-2B-Q4_K_M.gguf": "adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b",
+      "mmproj-d1-2B-Q8_0.gguf": "62cc6d74fd1e5b1d6b48518566bf4c0cfd2468079a0c096ea323b74eed01e0d1"
+    }
+  },
+  "large": {
+    "repo": "mradermacher/Holo-3.1-9B-GGUF",
+    "rev": "ce69b76eaf72ddb71d270ee708d1c094b3dac346",
+    "files": {
+      "Holo-3.1-9B.Q4_K_M.gguf": "e667aadce4ffd17cd351c5228bc5dd10bd4f362875c9bd4163ff2dee58249ff0",
+      "Holo-3.1-9B.mmproj-Q8_0.gguf": "f73c004cb5936351867593855eda826ece87f0bcc81539ee7f9a5e2beacaf5ad"
+    }
+  },
+  "dexter": {
+    "repo": "SteelmanLabs/Dexter-1-0.8B",
+    "rev": "145b45ae6225c1623f0da38c93705b7cb0a6a4c6",
+    "files": {
+      "pretrained_model/config.json": "ec924a78570a8c975c25aa56b02a42c9719edd0e",
+      "pretrained_model/model.safetensors": "55ba0e092d13f1369c4c2966d5d9c35be05011b38d0451a3bd19b5839fa13639",
+      "pretrained_model/policy_preprocessor_step_5_normalizer_processor.safetensors": "3f72decee9d0bb0ae2d22153de5542b74efdc28b8c1eadd04c51876bf231101c",
+      "processor/chat_template.jinja": "0ef09f214eaa6d9bca297988afc1454b5827b2c7",
+      "processor/config.json": "0d6e07b132179f82595ad37b2fa051d766113745",
+      "processor/merges.txt": "a494e019ca1502219fd0128658b979e5f05ae8e8",
+      "processor/preprocessor_config.json": "2ea84a437d448ff71b08df68fdd949d5cc4ebb64",
+      "processor/tokenizer.json": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
+      "processor/tokenizer_config.json": "fae3ce993e07c092ad024dde45e592379fde91bb",
+      "processor/video_preprocessor_config.json": "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe",
+      "processor/vocab.json": "0aa0ce0658d60ac4a5d609f4eadb0e8e43514176"
+    }
+  },
+  "speech": {
+    "repo": "FORNstudio/eckermann",
+    "rev": "da4b1baaeddc6f77032f5ce26ab2be72a5b01714",
+    "files": {
+      "ggml-large-v3-turbo-q8_0.bin": "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
+      "ggml-edda-v0.2-q8_0.bin": "976dd84ac3e4e209d8c77de921d6fd0e42b624470578cd897bef653a97e6b4b7",
+      "ggml-silero-v6.2.0.bin": "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"
+    }
+  },
+  "holo-q3": {
+    "repo": "prithivMLmods/Holo-3.1-4B-GGUF",
+    "rev": "c34254d35dd0f02af73f3e804abfcbc24cb0bb8a",
+    "files": {
+      "Holo-3.1-4B.Q3_K_M.gguf": "9cdf042b5019099a41614f8fee10a0ee02bff441309ed7c94a44330a181e531a",
+      "Holo-3.1-4B.mmproj-q8_0.gguf": "5118fd0455a94250a52ef741d5c3c836a6187e0ca18f851caf4abd746769aeac"
+    }
+  },
+  "holo-q5": {
+    "repo": "prithivMLmods/Holo-3.1-4B-GGUF",
+    "rev": "c34254d35dd0f02af73f3e804abfcbc24cb0bb8a",
+    "files": {
+      "Holo-3.1-4B.Q5_K_M.gguf": "e90aa4714901bb379b2f11e43116209e9bc962893ce8c604476218d00100440e",
+      "Holo-3.1-4B.mmproj-q8_0.gguf": "5118fd0455a94250a52ef741d5c3c836a6187e0ca18f851caf4abd746769aeac"
+    }
+  },
+  "holo-q8": {
+    "repo": "prithivMLmods/Holo-3.1-4B-GGUF",
+    "rev": "c34254d35dd0f02af73f3e804abfcbc24cb0bb8a",
+    "files": {
+      "Holo-3.1-4B.Q8_0.gguf": "dd96b303848f4d3ad5e2994979f7492e8fed49d5e55125403bf40583f0e2608f",
+      "Holo-3.1-4B.mmproj-q8_0.gguf": "5118fd0455a94250a52ef741d5c3c836a6187e0ca18f851caf4abd746769aeac"
+    }
+  },
+  "d1-2B": {
+    "repo": "LiquidAI/d1-2B",
+    "rev": "8d1a2371d74692795ed438fef5c425f2978c80f0",
+    "files": {
+      "LICENSE": "25e731c697c4fe4c52ee654cedf7106a827748d2",
+      "README.md": "e4eaad853f9d22f173f2d84e5062cd894f73556f",
+      "api.py": "265c7ccddf1afbf029853b7bc71b9ece1f474271",
+      "attention.py": "e32bcb395c0f78d5504edc9965fbedbea4dc74de",
+      "box.py": "557c2383a9f5283fa1f6af0b28ea3fadf1a3576a",
+      "calibration.json": "2f8209e2d018aa686b3b421db0e8e3ca2c68335e",
+      "calibration.py": "d073c97bb22912def140abc6992b6d72bec80768",
+      "chat_template.jinja": "621a9586b77a73ae2fbb0dec1f528263c14f8901",
+      "config.json": "b931aa74238ea7f53329de2852031348073b87c8",
+      "configuration_lfm3.py": "b819fbc141cfc5fce395796ed11909566ae8dc06",
+      "configuration_lfm3_vl.py": "94d3b91a89c7f6f3cb7e56b9a02e7e547bea11b5",
+      "depthwise.py": "e4e71ba9c7f1e8e5c33a67fc3b41bbc0477b6dc5",
+      "grid.py": "6c0dffb4312df2ac08367fb22f89cf04454ae6e6",
+      "image_processing_lfm3_vl.py": "c7d532fe5e6270c4f21f1dc8e60192750ff40860",
+      "integrations_lfm3.py": "d94304387f0293940fc43301453d5150450b21d2",
+      "json_spans.py": "6c1beb857264514e4254084892c8a071c8136b37",
+      "lfm3.py": "12d62822cf168d3d2253ef6dc3638ba8e2622818",
+      "media.py": "b04bda21bb89e56289570a3f87f15f9283ae1d15",
+      "model.safetensors": "b5e573687315e82ea80f4f7dd8d76b5cec3b6ee97e3509fd0493cfebb203719f",
+      "modeling_d1.py": "ac833b12e5dcccfd88b0c972a3a0c2fe8aea7cbf",
+      "modeling_d1_lfm3_vl.py": "9b04189d6998523dd31b5a300dd9ae6fef656e5f",
+      "modeling_lfm3.py": "39c7bd1df17762c4d4dde4e099bf8b18725f41f9",
+      "modeling_lfm3_vl.py": "645e76a12f9a68aa339d050ac20d925f70ef9137",
+      "native_lfm3.py": "3e843ca86c41e4722175c2685f9df0b8b8fdc5e0",
+      "native_lfm3_vl.py": "d8e16a161eab6d0b7f6bfb85e6f958436cb3a6e0",
+      "parsing.py": "374585e9c1e04682e2c54b025913812c70da6e55",
+      "pointer.py": "32050b50c1dbf0b4174f2421bbe39ed088d9acfd",
+      "processing_lfm3_vl.py": "4ada79babf0080d4e16fae915253058cadf0a3cd",
+      "processor_config.json": "95b03f77cb9ad9011e33cb17bed765cb393d219c",
+      "prompt.py": "2aee9fac7bf269fac5968f321c461143aaff622a",
+      "runner.py": "681ed9b38f15dc19143c27496d454804b0f46bb2",
+      "slots.py": "1e679ec6811531261bcb2bccfd296840f878c9e9",
+      "tokenizer.json": "a39eed58008cbcbc09e5b629b81338a654269c64cd13348aaa6090f4db75c7e7",
+      "tokenizer_config.json": "42a71ec485fb54bdaa97a7088ed4c548029fbd5a",
+      "video_processing_lfm3_vl.py": "ad34d7061b7c0ee31574fd06ab307781ba5a81ea"
+    }
+  },
+  "d1-2B-ONNX": {
+    "repo": "LiquidAI/d1-2B-ONNX",
+    "rev": "2fd61486312020c30a1e3aa5aa677424672b2b37",
+    "files": {
+      "LICENSE": "25e731c697c4fe4c52ee654cedf7106a827748d2",
+      "README.md": "47ce02f30143d2b2a75f8a8b0e43e6a7e7aec76d",
+      "api.py": "265c7ccddf1afbf029853b7bc71b9ece1f474271",
+      "attention.py": "e32bcb395c0f78d5504edc9965fbedbea4dc74de",
+      "box.py": "557c2383a9f5283fa1f6af0b28ea3fadf1a3576a",
+      "calibration.json": "2f8209e2d018aa686b3b421db0e8e3ca2c68335e",
+      "calibration.py": "d073c97bb22912def140abc6992b6d72bec80768",
+      "chat_template.jinja": "74edd710b81d679c974d07c25ae8a845e72a584a",
+      "config.json": "b931aa74238ea7f53329de2852031348073b87c8",
+      "configuration_lfm3.py": "b819fbc141cfc5fce395796ed11909566ae8dc06",
+      "configuration_lfm3_vl.py": "94d3b91a89c7f6f3cb7e56b9a02e7e547bea11b5",
+      "depthwise.py": "e4e71ba9c7f1e8e5c33a67fc3b41bbc0477b6dc5",
+      "grid.py": "6c0dffb4312df2ac08367fb22f89cf04454ae6e6",
+      "image_processing_lfm3_vl.py": "c7d532fe5e6270c4f21f1dc8e60192750ff40860",
+      "integrations_lfm3.py": "d94304387f0293940fc43301453d5150450b21d2",
+      "json_spans.py": "6c1beb857264514e4254084892c8a071c8136b37",
+      "lfm3.py": "f7a45dac91a3507f3c4112f32ef5fab7b10a06b0",
+      "media.py": "b04bda21bb89e56289570a3f87f15f9283ae1d15",
+      "modeling_d1.py": "ac833b12e5dcccfd88b0c972a3a0c2fe8aea7cbf",
+      "modeling_d1_lfm3_vl.py": "9b04189d6998523dd31b5a300dd9ae6fef656e5f",
+      "modeling_lfm3.py": "39c7bd1df17762c4d4dde4e099bf8b18725f41f9",
+      "modeling_lfm3_vl.py": "645e76a12f9a68aa339d050ac20d925f70ef9137",
+      "native_lfm3.py": "b877755decf62a84f42c05a11b205ccc45611273",
+      "native_lfm3_vl.py": "2af5214db0dc3f9b0536265f7082b3a1565bab53",
+      "onnx/decoder_q4.onnx": "00b77894a36d92c0d455db07f39743c0fa814f5855aa060b75b8dace1654065f",
+      "onnx/decoder_q4.onnx_data": "e72031f1b00e3273e286b4125d1b58c20b59c7e031bd791796277e0fab65b14b",
+      "onnx/vision_encoder_q8.onnx": "ea9421f2a7fa8bc401bee96b1077be522b8d448e82e46c9117f2bc90eb01caac",
+      "onnx/vision_encoder_q8.onnx_data": "baff3c8cf1dd0b4d8dd3108850558a7f26fafb55367be7bcf98d02739c162d1d",
+      "parsing.py": "374585e9c1e04682e2c54b025913812c70da6e55",
+      "pointer.py": "32050b50c1dbf0b4174f2421bbe39ed088d9acfd",
+      "processing_lfm3_vl.py": "4ada79babf0080d4e16fae915253058cadf0a3cd",
+      "processor_config.json": "95b03f77cb9ad9011e33cb17bed765cb393d219c",
+      "prompt.py": "6b17f7219c1947d5b02f83e85a875e061e60adf2",
+      "runner.py": "99b29412db9813fc1855d6377e2c4c40cb8efc70",
+      "slots.py": "1e679ec6811531261bcb2bccfd296840f878c9e9",
+      "tokenizer.json": "a39eed58008cbcbc09e5b629b81338a654269c64cd13348aaa6090f4db75c7e7",
+      "tokenizer_config.json": "42a71ec485fb54bdaa97a7088ed4c548029fbd5a",
+      "video_processing_lfm3_vl.py": "ad34d7061b7c0ee31574fd06ab307781ba5a81ea"
+    }
+  }
+}

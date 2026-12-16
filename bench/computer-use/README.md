@@ -1,0 +1,101 @@
+# Spoken computer control lab
+
+Try an arbitrary instruction in a disposable Linux desktop. The controller gets the command, recent dictation, screenshots and a short action history. It can operate the keyboard and pointer, paste literal text, wait, ask a question or finish. There is no command dictionary or application-specific editing API. [Results and rollout decision](RESULTS.md).
+
+The experiment is independent of Eckermann's normal dictation process. It cannot be pointed at the host display. Each trial starts a fresh Xvfb screen, Openbox and an application inside Bubblewrap with private process and network namespaces, a temporary home and a private clipboard. The guest sees the read-only Nix store and the guest script. It receives input over a pipe. Application-specific setup and scoring stay on the guest side. The local inference processes and optional speech capture run outside the guest. Only use trusted weights and software. The optional localization worker imports pinned checkpoint code on the host.
+
+## Start here
+
+Use Linux with Nix, user namespaces, Python 3.11+, curl, a writable `/data/eckermann/computer-use` and a multimodal `llama-server` on PATH. The test machine used llama.cpp build 12977, commit `1579b02`. The decision modes need its `/v1/systemone` endpoint. Check available backends with `llama-server --list-devices`. The default GPU is CUDA0 and uses nvidia-smi for memory readings. Pass `--device cpu` for eight CPU threads and a CPU vision encoder.
+
+From the repository root, download only the desired models and enter the lab shell.
+
+```sh
+cd bench/computer-use
+python3 fetch.py holo
+nix-shell shell.nix
+LAB_DESKTOP=1 python3 -m unittest -v
+python3 lab.py --lang en --cases basic01 --text 'Click Save' --trace
+python3 lab.py --lang da --cases edit01 --text 'Fjern det sidste afsnit' --video --trace
+```
+
+Open `live.html` in the printed run directory while a traced trial runs. Open `replay.html` to step through the frames with the arrow keys. The slider follows planner steps. The JSON lines also contain pointer substeps and decision scores. Ctrl+C interrupts the run and disposes of the desktop. Each command has a 30-step limit, a three-minute deadline and repetition checks.
+
+Traces are opt-in. They include screenshots, transcriptions, action text, application state and logs. Custom commands without `--trace` leave timing and outcome metadata only in the run directory. The console may still show text. The helper does not save microphone audio. Use synthetic data for experiments. Nothing requires a remote inference service. The runner starts offline servers on loopback with per-run credentials and bypasses HTTP proxies.
+
+## Speak a command
+
+Build the example from the repository root. It uses Eckermann's recorder, language profiles, VAD and speech recognizer. The helper exits after each utterance.
+
+```sh
+export D=/data/eckermann/computer-use
+export CARGO_HOME=$D/cargo CARGO_TARGET_DIR=$D/target
+python3 bench/computer-use/fetch.py speech
+nix-shell bench/computer-use/audio.nix --run 'cargo build --locked --release --manifest-path src-tauri/Cargo.toml --example command_audio'
+cd bench/computer-use
+nix-shell shell.nix
+python3 lab.py --lang en --dictate --mic --video --trace
+```
+
+Press Enter to end dictation, then speak the instruction when prompted and press Enter again. The first utterance is pasted in a blank Mousepad document, then included as recent context. For a repeatable starting point, supply `--dictate 'The river is wide.'` or choose a fixture such as `--cases edit01` instead. Use `--wav FILE` for a 16 kHz mono command or `--text 'Undo what I just dictated'` to bypass speech. Clarifications take microphone input in mic mode and terminal input otherwise. Custom commands are unscored.
+
+For scored speech trials, use `--wav-dir DIR` with a recording named `CASE-LANG.wav` for each selected trial. For example, `--cases basic01 --lang da --wav-dir DIR` uses `DIR/basic01-da.wav`. Keep the corresponding text run as the control.
+
+## Reproduce the comparison
+
+Run commands inside the lab shell. The manifest includes upstream revisions, SHA-256 digests for large files and Git blob IDs for small ones. Fetching everything takes about 36 GiB for weights alone. Downloads and run artifacts stay under the project data directory.
+
+```sh
+python3 fetch.py tiny holo owl large d1
+for model in tiny holo owl large
+do
+  python3 lab.py --model "$model" --width 960 --frames 1 --trace
+done
+python3 lab.py --model holo --width 960 --frames 1 --split held --trace
+python3 lab.py --model holo --mode lead --width 960 --frames 1 --split held --trace
+python3 report.py /data/eckermann/computer-use/runs/* --by category lang
+```
+
+Pass specific run directories to the report to avoid counting repeated trials. Each scenario has an English and Danish instruction on the same desktop. The default development split has 40 scenarios. The fixed holdout has 20. Explicit `--cases` overrides the split. See [the corpus](cases.py) for all 60 scenarios. The two versions of the table request distinguish an ambiguous cell count from a specified row count.
+
+The default screen is 1920×1080 with up to three 1280×720 observations and eight recent actions. Compare `--width 960`, `1280` or `1920` and `--frames 1`, `2` or `3`. With `--video`, the guest is sampled during inference. Frames with no significant change are collapsed and a changed screen invalidates a pending action. `--detail` adds a native-resolution crop of a small changed region for reading. Coordinates always refer to the full screen. This is a sampled visual loop, so transient or tiny changes can be missed.
+
+| Mode | Experiment |
+| --- | --- |
+| solo | A constrained vision-language planner chooses one action per observation. |
+| tools | The planner sees prior actions as function calls. A missing or ambiguous call fails closed. |
+| judge | The planner proposes up to three actions. Liquid d1 checks each remaining proposal against a fresh frame. |
+| lead | d1 chooses among a small set of common actions, waiting, completion and returning to the general planner. |
+| visual | A CPU ONNX worker also predicts the target box for clicks in the same pass. |
+| pointer | The planner delegates a described gesture to Dexter using fresh frames and cursor state. |
+
+Decision modes replan below `--threshold` (default 0.85). The threshold is experimental. It does not certify that an action is safe. For precision comparisons, fetch and select `holo-q3`, `holo-q5` or `holo-q8`. Plain `holo` is Q4_K_M. The projector stays at Q8.
+
+## Optional workers
+
+Install uv and Git. The pointer worker uses the pinned Dexter inference code and its environment, without installing the host input driver. The visual worker reuses this Python environment with a separate Transformers and ONNX Runtime installation. The setup below assumes the lab directory and an empty downloads checkout.
+
+```sh
+export D=/data/eckermann/computer-use
+export UV_CACHE_DIR=$D/downloads/uv-cache UV_PYTHON_INSTALL_DIR=$D/downloads/python
+export HF_HOME=$D/downloads/hf
+python3 fetch.py dexter d1-2B-ONNX
+git clone https://github.com/Steelman-Labs/dexter.git "$D/downloads/dexter"
+git -C "$D/downloads/dexter" checkout 4ae13201211fb2ac680aef82701916a2ed51f4e5
+(
+  cd "$D/downloads/dexter/src/server"
+  nix-shell -p python313 --run 'uv sync --frozen --no-dev --no-install-package evdev --python $(which python3)'
+)
+uv pip install --python "$D/downloads/dexter/src/server/.venv/bin/python" --target "$D/downloads/box519" transformers==5.19.0 onnxruntime==1.32.0
+python3 lab.py --mode pointer --cases basic01 --trace
+python3 lab.py --mode visual --device cpu --cases basic01 --trace
+```
+
+For the independent reference comparison, fetch `d1-2B` as well. Run this from the lab shell with an existing screenshot.
+
+```sh
+python3 fetch.py d1-2B
+PYTHONPATH="$D/downloads/box519" LD_LIBRARY_PATH="$POINTER_LIBS" HF_HUB_OFFLINE=1 \
+  "$D/downloads/dexter/src/server/.venv/bin/python" boxes.py SCREEN.jpg \
+  'Where is the Save button?' 'Where is the Name input field?' 'Where is the Delete button?'
+```

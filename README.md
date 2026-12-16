@@ -9,6 +9,10 @@ Eckermann is as light as can be, and can run on most laptops. It uses about 1.4G
 
 Language support remains limited to Danish. Open an issue and/or submit a PR if you'd like support for your language. Tested on Linux (Niri on Arch) only. 
 
+## Experiments
+
+The [computer control lab](bench/computer-use/README.md) tests spoken commands on a disposable Linux desktop. It runs separately from the dictation app.
+
 ## Credits
 
 Eckermann runs on these models:
