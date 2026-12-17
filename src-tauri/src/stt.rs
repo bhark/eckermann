@@ -69,7 +69,19 @@ impl Stt {
     /// 16 kHz mono samples in, text out; empty when nobody spoke.
     /// `prompt` is the text just before this audio, so a phrase continues it.
     pub fn transcribe(&mut self, pcm: &[f32], prompt: &str) -> Result<String, String> {
-        self.recognize(pcm, prompt, None)
+        self.recognize(pcm, prompt, None, None)
+    }
+
+    /// Return the decoder probabilities of tokens containing letters or digits.
+    /// The command experiment uses these raw scores as diagnostics.
+    pub fn transcribe_scored(
+        &mut self,
+        pcm: &[f32],
+        prompt: &str,
+    ) -> Result<(String, Vec<f32>), String> {
+        let mut scores = Vec::new();
+        let text = self.recognize(pcm, prompt, None, Some(&mut scores))?;
+        Ok((text, scores))
     }
 
     /// One cancellable reading of an unfinished phrase.
@@ -79,7 +91,7 @@ impl Stt {
         prompt: &str,
         abort: &AtomicBool,
     ) -> Result<String, String> {
-        self.recognize(pcm, prompt, Some(abort))
+        self.recognize(pcm, prompt, Some(abort), None)
     }
 
     fn recognize(
@@ -87,6 +99,7 @@ impl Stt {
         pcm: &[f32],
         prompt: &str,
         preview: Option<&AtomicBool>,
+        mut scores: Option<&mut Vec<f32>>,
     ) -> Result<String, String> {
         if pcm.is_empty() {
             return Ok(String::new());
@@ -99,7 +112,12 @@ impl Stt {
         let mut from = 0;
         loop {
             let context = format!("{prompt} {text}");
-            let (part, end) = self.decode(&speech[from..], context.trim(), preview)?;
+            let (part, end) = self.decode(
+                &speech[from..],
+                context.trim(),
+                preview,
+                scores.as_deref_mut(),
+            )?;
             text = clean(&format!("{text} {part}"));
             // trained on one sentence per clip, edda often stops after the first
             match starts.iter().copied().find(|&s| s > from + end) {
@@ -123,6 +141,7 @@ impl Stt {
         speech: &[f32],
         prompt: &str,
         preview: Option<&AtomicBool>,
+        mut scores: Option<&mut Vec<f32>>,
     ) -> Result<(String, usize), String> {
         // tokens, not set_initial_prompt: whisper-rs leaks that CString on every call
         let tokens = match prompt {
@@ -164,6 +183,16 @@ impl Stt {
                     continue;
                 };
                 let data = tok.token_data();
+                if let Some(scores) = scores.as_deref_mut()
+                    && data.id < eot
+                    && self.ctx.token_to_bytes(data.id).is_ok_and(|bytes| {
+                        bytes
+                            .iter()
+                            .any(|b| b.is_ascii_alphanumeric() || !b.is_ascii())
+                    })
+                {
+                    scores.push(data.p);
+                }
                 if data.id < eot && data.t_dtw >= 0 {
                     // centiseconds
                     end = end.max(Some(data.t_dtw as usize * RATE as usize / 100));

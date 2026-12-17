@@ -87,3 +87,30 @@ done
 ```
 
 Each language uses the first 120 distinct test sentence IDs. A follow-up command targets the actual transcript, preserving the original recognition errors. eSpeak NG and Piper each synthesize the same command. Report dictation word error rate, exact normalized command transcription, and application success separately. The first 40 utterances per language are development data. Use the other 80 for final comparisons. No microphone, live mode switch or human-spoken command is measured by this test. Speech synthesis and recognition can vary between runs.
+
+## Score recognition uncertainty
+
+Rebuild the local speech example from this revision. After collecting both voice conditions, reuse the exact command WAVs to measure decoder token probabilities. Use the same backend for both conditions. This example selects CPU on the test machine.
+
+```sh
+export CUDA_VISIBLE_DEVICES=""
+for lang in da en
+do
+  for voice in piper espeak
+  do
+    python3 workflow_speech.py --lang "$lang" --voice "$voice" --count 120 --rescore
+  done
+done
+```
+
+This saves the transcription, token scores and audio digest beside each recording. Scoring skips already saved records and rejects audio changes. A rerun with different hardware can give different transcriptions. To compare the speech check on the same recordings, run each spoken suite with `--speech-floor 0` and `--speech-floor 0.5`. Without that flag the runner uses the original transcription. With the flag the runner uses the rescored transcription in both conditions. Recognition scores apply to the model's text pieces, excluding standalone ASCII punctuation and whitespace. They can be confidently wrong. They are separate from action confidence and language similarity.
+
+## Check for unwanted input outside editing
+
+`workflow_rejection.py` draws English requests mentioning unrelated tasks from the validation partition of AgentNet. It applies the same source filters and excludes the editing-related terms used for import. It deduplicates normalized requests, groups numeric variants and reserves a further hash partition for final reporting. The filter can include requests with more than one interpretation. It measures the tendency to act on an unrelated task in a visible editor.
+
+```sh
+python3 workflow_rejection.py --model small-compact small-context --split dev --support 0 0.9
+```
+
+The test takes screenshots of three sample documents and closes all three guests. Only then does it read the public requests into the planner. The first attempted input raises a local exception. No action reaches a desktop. The report contains aggregate counts. Use `--split test` once the candidate is fixed.

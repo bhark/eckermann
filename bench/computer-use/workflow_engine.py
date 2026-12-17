@@ -2,12 +2,28 @@
 
 import re
 import subprocess as sp
+import time
 from contextlib import ExitStack, closing, contextmanager
 
 from agent import server
+from desktop import desktop
 from workflow_control import run
 from workflow_policy import propose
 from workflow_read import PageReader
+
+
+@contextmanager
+def editor(spec):
+    """Start an isolated application before timing a scripted command."""
+    with desktop(spec, sp.DEVNULL) as send:
+        # Writer asynchronously populates rulers and status bars after opening.
+        # A spoken command would normally arrive well after this first update.
+        if spec["app"] == "writer":
+            time.sleep(1.0)
+        elif spec.get("recent"):
+            # Let the initial clipboard paste paint before taking a screenshot.
+            time.sleep(0.2)
+        yield send
 
 
 @contextmanager

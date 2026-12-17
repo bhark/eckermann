@@ -10,6 +10,7 @@ import threading
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -17,8 +18,10 @@ from PIL import Image, ImageDraw
 
 from desktop import desktop
 from reading import Word
-from session import Operator
+from session import Operator, Window
+from speech_check import minimum_score
 from video import Video
+from workflow_bench import checksum, restore
 from workflow_control import check, formatting_controls, grid, run, table_panel
 from workflow_data import heldout, records
 from workflow_dialogue import GRID, TURN, Clarification, dimensions_only
@@ -28,8 +31,8 @@ from workflow_read import caret, spans, surface
 from workflow_small import ACTIONS, VOCAB, labels, tokens
 from workflow_small import decode as decode_plan
 from workflow_speech import task
-from workflow_trials import case, grade, summary
-from workflow_verifier import mask, shape
+from workflow_trials import case, dialogues, grade, output, summary
+from workflow_verifier import Encoder, effect, mask, shape
 
 TABLE = ["ctrl+F12", "Tab", "ctrl+a", "4", "Tab", "ctrl+a", "3", "Return"]
 SIZE = (1920, 1080)
@@ -289,6 +292,23 @@ class Execution(unittest.TestCase):
 
 
 class Conversation(unittest.TestCase):
+    def test_repeat_for_uncertain_speech(self):
+        for scores in [None, [], ["0.9"], [1, float("nan")], [0.8, -1], [True]]:
+            self.assertEqual(minimum_score({"scores": scores}), 0)
+        window = Window.__new__(Window)
+        window.turn = 3
+        window.token = threading.Event()
+        window.operator = SimpleNamespace(jobs=queue.Queue())
+        window.detail = Mock()
+        window.args = SimpleNamespace(lang="da", speech_floor=0.5)
+        for scores, expected in [
+            ([], "uncertain"),
+            ([0.98, 0.49], "uncertain"),
+            ([0.76, 0.5], "command"),
+        ]:
+            window.receive(dict(kind="command", turn=3, text="Vælg København", scores=scores))
+            self.assertEqual(window.operator.jobs.get_nowait()[0], expected)
+
     def test_one_shot_answer(self):
         state = Clarification()
         self.assertTrue(dimensions_only("3 rækker, fire kolonner tak"))
@@ -402,6 +422,83 @@ class Training(unittest.TestCase):
         grade(row, probe, dict(doc="AX", selection="__empty_selection__"))
         self.assertTrue(row["wrong"])
         self.assertFalse(row["success"])
+
+    def test_verify_equivalent_structural_edits(self):
+        a = ["ctrl+Home", "ctrl+1", "Return", *TABLE]
+        b = ["@0 Sydney", "Right", "Delete", "Return", "ctrl+1", *TABLE]
+        self.assertEqual(effect(shape(a)), effect(shape(b)))
+        self.assertNotEqual(effect(shape(a)), effect(shape(TABLE)))
+        self.assertNotEqual(effect(shape(a)), effect(shape(["?"])))
+
+    def test_cancelled_dialogues_preserve_empty_paragraphs(self):
+        for t in dialogues():
+            if t["policy"] == "cancel":
+                self.assertEqual(t["expected"], [[s, 0] for s in t["spec"]["doc"].split("\n")])
+
+    def test_restart_requires_matching_prefix(self):
+        with TemporaryDirectory() as d:
+            path = Path(d) / "partial.jsonl"
+            rows = [dict(tag=k) for k in ("first", "next")]
+            args = SimpleNamespace(
+                resume=path,
+                model="small-test",
+                suite="challenge",
+                device="cpu",
+                threshold=0,
+                support=0,
+                speech_floor=None,
+            )
+            saved = dict(
+                tag="first",
+                model="small-test",
+                suite="challenge",
+                device="cpu",
+                threshold=0,
+                minimum=0,
+            )
+            path.write_text(json.dumps(saved) + "\n")
+            with output(args, rows) as (_, todo):
+                self.assertEqual(todo, rows[1:])
+            for value in (json.dumps(saved), json.dumps(dict(saved, minimum=0.5)) + "\n"):
+                path.write_text(value)
+                with self.assertRaises(ValueError), output(args, rows):
+                    pass
+                self.assertEqual(path.read_text(), value)
+
+    def test_detect_corrupt_timing_assets(self):
+        with TemporaryDirectory() as d:
+            folder = Path(d)
+            src = folder / "sample.jpg"
+            src.write_bytes(b"synthetic")
+            (folder / "manifest.json").write_text(
+                json.dumps(dict(version=1, sha256={src.name: checksum(src)}))
+            )
+            restore(folder)
+            src.write_bytes(b"different")
+            with self.assertRaises(ValueError):
+                restore(folder)
+
+    @unittest.skipUnless(os.getenv("LAB_MAPPED"), "requires local mapped language model")
+    def test_disk_backed_language_model(self):
+        from fetch import ROOT
+
+        texts = [
+            "Select Oslo",
+            "Ret blå til grøn",
+            "Tre rækker og fem kolonner",
+            "Århus",
+            "Ελλάδα",
+            "日本語",
+            "e\u0301cole",
+            "Båden   sejler ↪ nu",
+            "€ 42.50",
+        ]
+        first = Encoder()
+        second = Encoder(path=ROOT / "models/multilingual/mapped")
+        x, a, _ = first.hidden(texts)
+        y, b, _ = second.hidden(texts)
+        self.assertEqual([(t.ids, t.offsets) for t in x], [(t.ids, t.offsets) for t in y])
+        np.testing.assert_array_equal(a, b)
 
     def test_reject_incomplete_evaluation(self):
         with TemporaryDirectory() as d:

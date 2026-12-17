@@ -57,6 +57,22 @@ def commands(folder):
 
 
 def listen(proc, wav, context=""):
+    event, ms = listen_scored(proc, wav, context)
+    return event["text"], ms
+
+
+def minimum_score(event):
+    scores = event.get("scores")
+    if (
+        not isinstance(scores, list)
+        or not scores
+        or not all(type(v) in (float, int) and 0 <= v <= 1 for v in scores)
+    ):
+        return 0.0
+    return min(scores)
+
+
+def listen_scored(proc, wav, context=""):
     if any(c in str(wav) + context for c in "\t\n\r"):
         raise ValueError("Invalid input to speech stream")
     start = time.monotonic()
@@ -64,7 +80,7 @@ def listen(proc, wav, context=""):
     response = json.loads(proc.stdout.readline())
     if response["kind"] != "command":
         raise RuntimeError(response)
-    return response["text"], round((time.monotonic() - start) * 1000)
+    return response, round((time.monotonic() - start) * 1000)
 
 
 def compare(items):

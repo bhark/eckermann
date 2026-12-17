@@ -32,6 +32,8 @@ def validate_dialog(steps, instruction):
     # Verify both proposed numeric fields against their units. Cell count
     # alone cannot establish the height of a grid.
     tokens = re.findall(r"\w+", instruction.casefold())
+    if any(t in {"cells", "cell", "celler", "celle"} for t in tokens):
+        raise ValueError("ambiguous cell count")
     units = (
         {"column", "columns", "cols", "kolonne", "kolonner", "spalter"},
         {"row", "rows", "række", "rækker"},

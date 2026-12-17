@@ -252,6 +252,7 @@ class Planning(unittest.TestCase):
 
     def test_speech_disagreement_blocks_input(self):
         window = Window.__new__(Window)
+        window.args = SimpleNamespace(lang="da", speech_floor=0.0)
         window.turn = 1
         window.token = threading.Event()
         window.operator = SimpleNamespace(jobs=queue.Queue())

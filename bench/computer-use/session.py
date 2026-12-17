@@ -22,7 +22,7 @@ from document_control import execute
 from fetch import ROOT
 from lab import play
 from reading import Reader, decode
-from speech_check import PROMPT, norm
+from speech_check import PROMPT, minimum_score, norm
 from video import Video, difference, thumbnail
 
 
@@ -574,7 +574,12 @@ class Window:
         elif kind == "command":
             if self.token.is_set():
                 return
-            if "alternative" in event and norm(text) != norm(event["alternative"]):
+            if text and minimum_score(event) < getattr(self.args, "speech_floor", 0):
+                self.busy = False
+                self.operator.jobs.put(("uncertain", "", self.token))
+                prompt = "Gentag kommandoen" if self.args.lang == "da" else "Hold again and repeat"
+                self.detail.set(prompt + " · " + text)
+            elif "alternative" in event and norm(text) != norm(event["alternative"]):
                 self.busy = False
                 self.operator.jobs.put(("uncertain", "", self.token))
                 self.detail.set("Hold again and repeat · " + text + " / " + event["alternative"])
@@ -648,6 +653,11 @@ def main():
         ],
         default="policy-intent-1",
     )
+    parser.add_argument(
+        "--speech-floor",
+        type=float,
+        help="Ask for repetition below this token score. Workflow default 0.5",
+    )
     parser.add_argument("--device", default="CUDA0")
     parser.add_argument("--editor", choices=("pad", "geany", "writer"), default="pad")
     parser.add_argument("--sample", action="store_true", help="Start with a short sample document")
@@ -670,6 +680,10 @@ def main():
     args = parser.parse_args()
     if args.hold_ms < 100:
         parser.error("Use a hold threshold of at least 100 ms")
+    if args.speech_floor is None:
+        args.speech_floor = 0.5 if workflow(args.model) else 0
+    if not 0 <= args.speech_floor <= 1:
+        parser.error("Choose a speech floor between zero and one")
     if not 0 <= args.support <= 1:
         parser.error("Choose a support threshold between 0 and 1")
     if args.model.startswith("small-"):

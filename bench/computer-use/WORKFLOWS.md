@@ -47,3 +47,33 @@ LAB_WORKFLOW=1 LAB_WINDOW=1 LAB_DESKTOP=1 xvfb-run -a python3 -m unittest -v
 Training and tests are independent of normal dictation. The optional workflow integration test uses `small-compact` by default. Override with `LAB_WORKFLOW_MODEL`. For sharded evaluation, use `--shards N --shard I` with indices from zero through N minus one and give the summary all shards. It rejects missing and duplicated trial IDs. Trial logs include proposed input and can contain text even without `--debug`. Keep them private.
 
 The development, legacy, challenge, mismatch, sections and dialogues suites exercise generated requests, difficult wording, unsuitable editors and longer workflows. The frozen suite checks the digest of separate hand-authored documents and requests. Voice-text supplies the intended command, voice uses eSpeak NG and piper uses a neural voice. Each speech suite has a development variant ending in `-dev`. See [speech checks](WORKFLOW_DATA.md#recorded-speech-checks) for the distinction between recorded dictation and generated commands.
+
+## Measure on a laptop without sending input
+
+To reduce resident memory on the inference machine, build an indexed vocabulary and a read-only quantized embedding table on Linux. Run this step after fetching the pinned multilingual weights. The inference loader uses the mapped files when available. Model fitting still uses the original files.
+
+```sh
+bash learn.sh workflow_light.py
+LAB_MAPPED=1 python3 -m unittest test_workflows.Training.test_disk_backed_language_model
+python3 workflow_bench.py --make small-context --support 0.9
+```
+
+The converter moves the initial word lookup outside the graph. It retains the original quantized bytes. The tokenizer loads the possible pieces for each normalized request and runs the same unigram decoder on them. A reserved token or excessively long command is rejected. The converted files live in `models/multilingual/mapped` under the project data root.
+
+The last command prints a private folder under `/data/eckermann/computer-use/portable`. It includes local weights, three fixed synthetic screenshots, word boxes and a checksum manifest. It contains no microphone audio, real desktop captures or training cache. Omit `--support` when making the bundle to benchmark a policy without the verifier. Only use trusted local bundles. Checksums detect corruption and do not authenticate the producer.
+
+For a separate machine such as the target MacBook, use the same source revision and copy only the desired timing folder. From this directory use Python 3.11 or newer with NumPy, Pillow, ONNX Runtime and tokenizers. The read-only benchmark requires neither a display nor input permissions. It never loads the Linux guest when reading a bundle.
+
+```sh
+python3 workflow_bench.py --bundle /path/to/timing-folder --repeat 30
+```
+
+The default reuses the saved word boxes. Add `--ocr` to read the screenshots on every pass using tesserocr with `TESSDATA_PREFIX` pointing to the trained English and Danish data. Run each configuration in a fresh process. The output gives process peak memory, load time and median and 95th percentile durations after a warm-up. It checks decision stability across repetitions. Timings cover reading, planning, static checks and optional language verification. They exclude speech recognition, display capture, dynamic input checks and application response. The nine prompts exercise a range of lengths and do not establish accuracy.
+
+## Interpreting pauses and timing
+
+For audio commands, workflow sessions and the WAV runner ask for repetition if any scored token falls below 0.5. Rebuild the speech helper to provide these scores. An older helper with missing scores will keep pausing. The optional second transcription with `--cross-check` can still share errors with the first. Use `--speech-floor 0` only to measure the effect of removing this check.
+
+The scripted runners give a newly opened Writer window one second to finish its initial toolbar repaint. A preceding clipboard paste in a plain editor gets 200 ms to appear. Trial timing starts after that setup and ends before grading. The focused window does not inject either delay into an active session.
+
+To continue a long trial use `--resume "$W/results.jsonl"` instead of redirecting stdout. Reuse the same revision and local model files. The runner locks a shard, verifies that its existing trial IDs and settings form a matching prefix and appends the remaining cases. It does not repair truncated data, detect changes to the weights or re-run failed cases. Use separate files for each configuration. The corrections suite includes similar requests with and without a recent insertion.

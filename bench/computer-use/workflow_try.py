@@ -4,16 +4,14 @@ import argparse
 import base64
 import json
 import os
-import subprocess as sp
 import tempfile
 import time
 from pathlib import Path
 
-from desktop import desktop
 from fetch import ROOT
 from replay import replay
 from workflow_dialogue import GRID, Clarification
-from workflow_engine import engine, sample
+from workflow_engine import editor, engine, sample
 
 
 def run(args, request):
@@ -28,7 +26,7 @@ def run(args, request):
         (trace / tag).mkdir()
     with (
         engine(args.model, args.device, args.threshold, args.support) as (command, _),
-        desktop(spec, sp.DEVNULL) as send,
+        editor(spec) as send,
     ):
         row = dict(events=[])
         last = None
@@ -86,6 +84,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model", default="small-compact")
     p.add_argument("--device", default="cpu")
+    p.add_argument("--speech-floor", type=float, default=0.5)
     p.add_argument("--support", type=float, default=0.97)
     p.add_argument("--threshold", type=float, default=0.0)
     p.add_argument("--lang", choices=("da", "en"), default="en")
@@ -100,15 +99,19 @@ if __name__ == "__main__":
     command.add_argument("--text")
     command.add_argument("--wav", type=Path)
     a = p.parse_args()
-    if not 0 <= a.support <= 1 or not 0 <= a.threshold <= 1:
+    if not 0 <= a.support <= 1 or not 0 <= a.threshold <= 1 or not 0 <= a.speech_floor <= 1:
         p.error("Expected thresholds between 0 and 1")
     os.umask(0o077)
     text = a.text
     if a.wav:
-        from workflow_speech import listen, recognizer
+        from speech_check import listen_scored, minimum_score
+        from workflow_speech import recognizer
 
         with recognizer(a.lang) as proc:
-            text, ms = listen(proc, a.wav)
+            event, ms = listen_scored(proc, a.wav)
+            text = event["text"]
+            if minimum_score(event) < a.speech_floor:
+                p.exit(0, "Uncertain speech. Please repeat the command. No input sent.\n")
             print("Recognized", text, ms, "ms")
     if not text.strip():
         p.error("Empty command")

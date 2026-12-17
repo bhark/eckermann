@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 from fetch import ROOT
 from report import times
-from speech_check import PROMPT, edits, listen, norm
+from speech_check import PROMPT, edits, listen, listen_scored, norm
 from workflow_sources import FILES, SOURCES, WORK, verify
 
 AUDIO = WORK / "speech"
@@ -293,6 +293,37 @@ def resynthesize(lang, count):
                 print(lang, i + 1, flush=True)
 
 
+def scored(folder, index):
+    path = folder / f"{index:04}.wav"
+    data = json.loads(path.with_suffix(".scores").read_text())
+    if data["sha256"] != hashlib.sha256(path.read_bytes()).hexdigest():
+        raise ValueError("Command audio changed since scoring")
+    return data
+
+
+def rescore(lang, count, voice):
+    folder = AUDIO / (("piper-" if voice == "piper" else "") + lang)
+    with recognizer(lang) as proc:
+        for i in range(count):
+            wav = folder / f"{i:04}.wav"
+            dest = wav.with_suffix(".scores")
+            if dest.exists():
+                scored(folder, i)
+                continue
+            event, ms = listen_scored(proc, wav)
+            row = dict(
+                sha256=hashlib.sha256(wav.read_bytes()).hexdigest(),
+                text=event["text"],
+                scores=event["scores"],
+                ms=ms,
+            )
+            tmp = dest.with_suffix(".scores.tmp")
+            tmp.write_text(json.dumps(row, ensure_ascii=False))
+            tmp.replace(dest)
+            if (i + 1) % 10 == 0:
+                print(lang, voice, i + 1, flush=True)
+
+
 def read(lang, count, voice="espeak"):
     folder = AUDIO / (("piper-" if voice == "piper" else "") + lang)
     for i in range(count):
@@ -336,9 +367,14 @@ if __name__ == "__main__":
     p.add_argument("--lang", choices=("da", "en"), required=True)
     p.add_argument("--count", type=int, default=80)
     p.add_argument("--voice", choices=["piper", "espeak"], default="espeak")
+    p.add_argument(
+        "--rescore", action="store_true", help="Measure command token scores on existing audio"
+    )
     p.add_argument("--summary", action="store_true")
     args = p.parse_args()
     os.umask(0o077)
-    if not args.summary:
+    if args.rescore:
+        rescore(args.lang, args.count, args.voice)
+    elif not args.summary:
         (resynthesize if args.voice == "piper" else collect)(args.lang, args.count)
     summary(args.lang, args.count, args.voice)

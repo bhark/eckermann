@@ -85,12 +85,12 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
         } in readings
         {
             let words = if compare {
-                match stt.transcribe(&pcm, "") {
-                    Ok(first) => {
+                match stt.transcribe_scored(&pcm, "") {
+                    Ok((first, scores)) => {
                         let alternative = stt.transcribe(&pcm, &context).unwrap_or_default();
                         println!(
                             "{}",
-                            serde_json::json!({"kind":kind,"text":first,"alternative":alternative,"id":id,"turn":turn})
+                            serde_json::json!({"kind":kind,"text":first,"alternative":alternative,"scores":scores,"id":id,"turn":turn})
                         );
                         continue;
                     }
@@ -100,14 +100,16 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
                 if abort.load(Ordering::SeqCst) {
                     continue;
                 }
-                stt.preview(&pcm, "", &abort)
+                stt.preview(&pcm, "", &abort).map(|s| (s, Vec::new()))
+            } else if kind == "command" {
+                stt.transcribe_scored(&pcm, &context)
             } else {
-                stt.transcribe(&pcm, &context)
+                stt.transcribe(&pcm, &context).map(|s| (s, Vec::new()))
             };
             match words {
-                Ok(words) => println!(
+                Ok((words, scores)) => println!(
                     "{}",
-                    serde_json::json!({"kind":kind,"text":words,"id":id,"turn":turn})
+                    serde_json::json!({"kind":kind,"text":words,"scores":scores,"id":id,"turn":turn})
                 ),
                 Err(_) if kind == "preview" => {}
                 Err(err) => println!(

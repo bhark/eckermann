@@ -5,19 +5,19 @@ import hashlib
 import json
 import os
 import subprocess as sp
+import sys
 import time
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
-from desktop import desktop
 from document_control import execute
 from reading import Reader
 from report import times
-from workflow_challenge import challenge
+from workflow_challenge import challenge, corrections
 from workflow_control import run
 from workflow_dialogue import GRID, Clarification
-from workflow_engine import model, review
+from workflow_engine import editor, model, review
 from workflow_examples import page, training_tasks
 from workflow_read import PageReader
 from workflow_recent import context, requests
@@ -115,7 +115,7 @@ def sections():
         for lang, index in (("en", 0), ("da", 5)):
             unclear = i % 4 == 3
             t = item["tasks"][index + (4 if unclear else 0)]
-            expected = [[s, 0] for s in spec["doc"].splitlines()] if unclear else item["expected"]
+            expected = [[s, 0] for s in spec["doc"].split("\n")] if unclear else item["expected"]
             yield case(
                 f"section-{i}-{lang}",
                 spec,
@@ -183,7 +183,7 @@ def dialogues():
             cancel = i % 3 == 1
             if cancel:
                 answer = "Lad det stå som det er" if lang == "da" else "Don't change anything"
-                expected = [[s, 0] for s in spec["doc"].splitlines()]
+                expected = [[s, 0] for s in spec["doc"].split("\n")]
             t = case(
                 f"dialogue-{i}-{lang}",
                 spec,
@@ -230,6 +230,9 @@ def speech_cases(spoken, final=False, voice="espeak"):
             )
             result.update(
                 lang=lang,
+                index=i,
+                intended=item["request"],
+                prompted=item["prompted"],
                 miss=not item["recent"].strip() or not req.strip(),
                 disagreement=norm(item["plain"]) != norm(item["prompted"]),
                 misheard=norm(item["request"]) != norm(item["plain"]),
@@ -239,6 +242,7 @@ def speech_cases(spoken, final=False, voice="espeak"):
 
 SUITES = {
     "challenge": challenge,
+    "corrections": corrections,
     "sections": sections,
     "mismatch": mismatch,
     "dialogues": dialogues,
@@ -292,14 +296,31 @@ def trial(t, args, post, planner, reader, verifier=None):
         events=[],
         success=False,
     )
+    if args.speech_floor is not None:
+        from speech_check import minimum_score, norm
+        from workflow_speech import AUDIO, scored
+
+        lang = t["lang"]
+        path = AUDIO / (("piper-" if args.suite.startswith("piper") else "") + lang)
+        data = scored(path, t["index"])
+        t = dict(
+            t,
+            request=data["text"],
+            misheard=norm(t["intended"]) != norm(data["text"]),
+            disagreement=norm(data["text"]) != norm(t["prompted"]),
+            miss=not spec["recent"].strip() or not data["text"].strip(),
+        )
+        row.update(speech_floor=args.speech_floor, score=minimum_score(data))
     if args.suite.startswith(("voice", "piper")):
         row.update(lang=t["lang"], disagreement=t["disagreement"], misheard=t["misheard"])
         if t["miss"]:
             return dict(row, ms=0, outcome="error", error="missing speech")
-    with desktop(spec, sp.DEVNULL) as send:
+    with editor(spec) as send:
         start = time.monotonic()
         try:
-            if args.model.startswith("policy-pages-"):
+            if args.speech_floor is not None and row["score"] < args.speech_floor:
+                row.update(outcome="paused", reason="uncertain speech")
+            elif args.model.startswith("policy-pages-"):
                 row["outcome"] = execute(
                     send, post, t["request"], row, reader=reader, check_parts=True
                 )
@@ -368,10 +389,17 @@ def summary(paths, by=None):
         raise ValueError("No trials found")
 
     def settings(r):
-        return r["suite"], r["model"], r["device"], r.get("threshold", 0), r.get("minimum", 0)
+        return (
+            r["suite"],
+            r["model"],
+            r["device"],
+            r.get("threshold", 0),
+            r.get("minimum", 0),
+            r.get("speech_floor", -1),
+        )
 
     for config in sorted({settings(r) for r in rows}):
-        suite, model, device, threshold, minimum = config
+        suite, model, device, threshold, minimum, floor = config
         group = [r for r in rows if settings(r) == config]
         expected = Counter(t["tag"] for t in SUITES[suite]())
         if Counter(r["tag"] for r in group) != expected or max(expected.values()) != 1:
@@ -390,6 +418,8 @@ def summary(paths, by=None):
                 threshold,
                 "support",
                 minimum,
+                "speech",
+                floor,
                 key or "TOTAL",
                 len(subset),
                 "pass",
@@ -417,10 +447,47 @@ def summary(paths, by=None):
             )
 
 
+@contextmanager
+def output(args, tasks):
+    if not args.resume:
+        yield sys.stdout, tasks
+        return
+    import fcntl
+
+    # Interrupted runs may already contain the first part of this shard.
+    # Require an exact prefix. Never truncate a damaged line or skip a failed case.
+    with args.resume.open("a+", encoding="utf-8") as file:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        file.seek(0)
+        skip = 0
+        for line in file:
+            row = json.loads(line)
+            if (
+                not line.endswith("\n")
+                or skip >= len(tasks)
+                or row["tag"] != tasks[skip]["tag"]
+                or row["suite"] != args.suite
+                or row["model"] != args.model
+                or row["device"] != args.device
+                or row["threshold"] != args.threshold
+                or row["minimum"] != args.support
+                or row.get("speech_floor") != args.speech_floor
+            ):
+                raise ValueError("Prior results do not match this run")
+            skip += 1
+        file.seek(0, os.SEEK_END)
+        yield file, tasks[skip:]
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model", default="policy-flowpilot-1")
     p.add_argument("--suite", choices=SUITES, default="development")
+    p.add_argument(
+        "--speech-floor",
+        type=float,
+        help="Use rescored speech and pause below this token probability",
+    )
     p.add_argument("--support", type=float, default=0.0)
     p.add_argument("--threshold", type=float, default=0.0)
     p.add_argument("--device", default="CUDA0")
@@ -431,6 +498,9 @@ if __name__ == "__main__":
         action="store_true",
         help="Include generated requests and final states in local development logs",
     )
+    p.add_argument(
+        "--resume", type=Path, help="Append remaining cases to a new or interrupted JSONL shard"
+    )
     p.add_argument("--summary", nargs="+", type=Path)
     p.add_argument("--by", choices=["app", "group", "policy", "lang"])
     args = p.parse_args()
@@ -438,6 +508,11 @@ if __name__ == "__main__":
     if args.summary:
         summary(args.summary, args.by)
     else:
+        if args.speech_floor is not None and (
+            not 0 <= args.speech_floor <= 1
+            or args.suite not in ("piper-dev", "piper", "voice-dev", "voice")
+        ):
+            p.error("Use a speech floor from zero to one with a recorded command suite")
         if not 0 <= args.shard < args.shards:
             p.error("invalid shard")
         if args.suite in ("frozen", "voice", "voice-text", "piper") and args.debug:
@@ -449,15 +524,16 @@ if __name__ == "__main__":
         if args.support and args.model.startswith("policy-pages-"):
             p.error("the baseline does not use a workflow verifier")
         reader_class = Reader if args.model.startswith("policy-pages-") else PageReader
+        tasks = [t for i, t in enumerate(SUITES[args.suite]()) if i % args.shards == args.shard]
         with (
+            output(args, tasks) as (file, remaining),
             model(args.model, args.device, args.threshold) as (post, planner),
             closing(reader_class()) as reader,
         ):
             verifier = review(args.support, planner)
-            for i, t in enumerate(SUITES[args.suite]()):
-                if i % args.shards != args.shard:
-                    continue
+            for t in remaining:
                 print(
                     json.dumps(trial(t, args, post, planner, reader, verifier), ensure_ascii=False),
+                    file=file,
                     flush=True,
                 )

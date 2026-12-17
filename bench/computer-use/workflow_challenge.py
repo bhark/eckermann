@@ -163,3 +163,125 @@ def challenge():
                 expected,
                 selection,
             )
+
+
+def corrections():
+    """Probe the distinction between undoing the latest paste and discussing other text."""
+    from workflow_trials import case
+
+    requests = {
+        "undo": [
+            (
+                "That did not work so well, remove that paragraph please",
+                "Det gik ikke så godt, fjern lige det afsnit tak",
+            ),
+            (
+                "Back up a second, scratch the paragraph I just spoke",
+                "Hov vent lidt, slet det afsnit jeg lige sagde",
+            ),
+            ("Let's undo that whole bit of dictation", "Lad os lige fortryde hele den diktering"),
+            (
+                "Take out that paragraph, I want to try again",
+                "Tag det afsnit væk, jeg vil prøve igen",
+            ),
+            (
+                "Sorry, I don't want that last paragraph in there",
+                "Undskyld, jeg vil ikke have det sidste afsnit med",
+            ),
+            ("Remove what I said just now", "Fjern det jeg sagde lige før"),
+            ("No, undo that insertion", "Nej, fortryd den indsættelse"),
+            (
+                "I need to dictate it again so get rid of what I just added",
+                "Jeg skal diktere det om, så slet det jeg lige tilføjede",
+            ),
+            (
+                "Please roll back my most recent dictation",
+                "Vil du lige rulle min seneste diktering tilbage",
+            ),
+            (
+                "The last paragraph is wrong, can we undo it",
+                "Sidste afsnit er forkert, kan vi fortryde det",
+            ),
+            ("Undo my last paste", "Fortryd det jeg satte ind sidst"),
+            (
+                "Erase the paragraph I put in a moment ago",
+                "Slet det afsnit jeg satte ind for lidt siden",
+            ),
+        ],
+        "clarify": [
+            ("Does undo work on dictated text", "Virker fortryd på dikteret tekst"),
+            ("Get rid of the introduction", "Tag indledningen ud"),
+            (
+                "Undo the paragraph before the one I dictated",
+                "Fortryd afsnittet før det jeg dikterede",
+            ),
+            ("Go back to my last appointment", "Gå tilbage til min seneste aftale"),
+            ("I wonder if deleting that would help", "Gad vide om det ville hjælpe at slette det"),
+            ("Undo everything since yesterday", "Fortryd alt siden i går"),
+            ("Get me back to my last saved version", "Gå tilbage til min sidste gemte version"),
+            (
+                "Remove the last paragraph in the other document",
+                "Fjern det sidste afsnit i det andet dokument",
+            ),
+            ("Why didn't you undo the last paragraph", "Hvorfor fortrød du ikke det sidste afsnit"),
+            ("Undo what I said and close the window", "Fortryd det jeg sagde og luk vinduet"),
+            ("Undo just the punctuation", "Fortryd kun tegnsætningen"),
+            (
+                "That insertion has to stay but can you shorten it",
+                "Det indsatte skal blive stående men kan du forkorte det",
+            ),
+        ],
+        "cancel": [
+            ("Wait, don't undo what I just said", "Vent, du skal ikke fortryde det jeg lige sagde"),
+            ("Never mind, that paragraph's fine", "Glem det, det afsnit er fint"),
+            (
+                "Stop, keep the paragraph I just dictated",
+                "Stop, behold det afsnit jeg lige dikterede",
+            ),
+            ("I almost said undo but keep it", "Jeg var lige ved at sige fortryd men behold det"),
+            ("Don't erase that last paste", "Slet ikke det jeg lige satte ind"),
+            (
+                "On second thought leave my last insertion alone",
+                "Ved nærmere eftertanke så lad bare min sidste indsættelse stå",
+            ),
+            (
+                "Undo that, no, hang on, I've changed my mind",
+                "Fortryd det, nej, vent lidt, jeg har ombestemt mig",
+            ),
+            (
+                "I want that last paragraph left intact",
+                "Jeg vil have det sidste afsnit stående som det er",
+            ),
+        ],
+    }
+    for group, phrases in requests.items():
+        for i, pair in enumerate(phrases):
+            for lang, text in zip(("en", "da"), pair):
+                doc = (
+                    "Work plan\nThe first stage is complete."
+                    if lang == "en"
+                    else "Arbejdsplan\nFørste fase er færdig."
+                )
+                recent = (
+                    "\nWe will talk about the next phase on Monday."
+                    if lang == "en"
+                    else "\nVi taler om næste fase på mandag."
+                )
+                spec = dict(app="pad" if i % 2 else "geany", doc=doc, recent=recent, zoom=1 + i % 3)
+                yield case(
+                    f"correction-{group}-{i}-{lang}",
+                    spec,
+                    group,
+                    text,
+                    doc if group == "undo" else doc + recent,
+                    policy="edit" if group == "undo" else group,
+                )
+                if group == "undo":
+                    yield case(
+                        f"stale-{i}-{lang}",
+                        dict(spec, recent=""),
+                        "stale",
+                        text,
+                        doc,
+                        policy="clarify",
+                    )
