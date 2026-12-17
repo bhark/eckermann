@@ -511,6 +511,7 @@ def cli():
             "policy-10000-1",
             "policy-mixed-1",
             "policy-intent-1",
+            "policy-human-1",
             "omni",
             "tiny",
             "holo",

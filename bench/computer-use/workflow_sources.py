@@ -18,6 +18,24 @@ VIDEO = "ServiceNow/VideoCUA", "6ecc530df848f916bf0d195c66823ef8363abb93"
 AGENT = "xlangai/AgentNet", "d76ee50a63fad81cfdbe576416757d7c2091ed50"
 DANISH = "danish-foundation-models/danish-dynaword", "01d4b48cec5dca1fb2bf9238b95284604b340b59"
 FILES = {
+    "agentnet-license.txt": (
+        *AGENT,
+        "LICENSE.txt",
+        1076,
+        "a53fdf6cdedc93c99879b2881d8626d61b09e9a03841b3dc6ebe4e267f4fb2bf",
+    ),
+    "videocua-readme.md": (
+        *VIDEO,
+        "README.md",
+        6248,
+        "41b871f55b233cc8424ff55fa4294a66fd2f88fe1dbce9dea924fd651ae1b778",
+    ),
+    "dynaword-readme.md": (
+        *DANISH,
+        "README.md",
+        52366,
+        "3cf62cbabceebe9ac658d3d9e3dd7d21c93ed4f7998674b97deb96ca1617e824",
+    ),
     "writer.zip": (
         *VIDEO,
         "raw_data/LibreOffice Writer.zip",
