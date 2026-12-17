@@ -8,7 +8,7 @@ See [training and evaluation](LEARNING.md) for the compact controller, verifier,
 
 See [editing visible words](DOCUMENTS.md) for the opt-in document adapters, screen reading, bilingual editing trials and speech checks.
 
-For the newer CPU-only planner, see [spoken editing workflows](WORKFLOWS.md) and [the data guide](WORKFLOW_DATA.md). The workflow experiment includes multi-step Writer edits and follow-up corrections to dictation.
+For the newer CPU-only planner, see [spoken editing workflows](WORKFLOWS.md) and [the data guide](WORKFLOW_DATA.md). The workflow experiment includes multi-step Writer edits and follow-up corrections to dictation. See [measured editing and speech results](WORKFLOW_RESULTS.md) or [try the local laptop exercises](LAPTOP.md).
 
 ## Start here
 

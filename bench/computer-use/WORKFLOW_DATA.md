@@ -140,7 +140,7 @@ nix-shell audio.nix --run 'cargo build --locked --release --manifest-path ../../
 python3 fetch.py speech-small
 ```
 
-Use `--audio avx2-cpu` for the regular models, or `avx2-cpu-base` and `avx2-cpu-tiny` to compare the [quantized multilingual speech models](https://huggingface.co/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70fb988958b1) on CPU. The model card lists MIT. These comparisons change the command decoder only. The existing dictation, visible words and requested change stay fixed. Append `-short` to measure a shorter context. Use separate output files for each run. Avoid overlapping recognition benchmarks when measuring latency.
+Use `--audio avx2-cpu` for the regular models, or `avx2-cpu-small`, `avx2-cpu-base` and `avx2-cpu-tiny` to compare the [quantized multilingual speech models](https://huggingface.co/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70fb988958b1) on CPU. The model card lists MIT. These comparisons change the command decoder only. The existing dictation, visible words and requested change stay fixed. Append `-short` to measure a shorter context. Use separate output files for each run. Avoid overlapping recognition benchmarks when measuring latency.
 
 ## Check which words the speaker wants inserted
 
@@ -162,3 +162,21 @@ done
 ```
 
 The test decodes each clip before the exchange, simulates tapping and holding the session key and feeds the recognizer events to the window. It records action names, response messages, audio hashes and the outcome. It checks the saved document after each exchange. A table answer requires a preceding question with no dispatched action. Cancellation requires no input during either turn. A correction must undo exactly one paste. This test does not measure microphone capture, actual key timing or recognition latency during interaction.
+
+For a separate retry test, run `xvfb-run -a python3 workflow_exchange.py --retry-correction`. It replays the conversational correction after dictation. Only a clarification without any action triggers a second, shorter recorded instruction. This behavior is part of the test script. The application never retries an edit automatically.
+
+## Fresh transfer set
+
+The `transfer` suite was written after freezing the policy and the replacement check. The runner verifies the task file digest. Each language includes 28 edits and 12 no-input cases. It uses fixed synthetic documents, including a simulated insertion for corrections. To test spoken requests as well, first prepare the speech helper, the development audio for warming the recognizer and the Piper voices as above.
+
+```sh
+export W=/data/eckermann/computer-use/workflows
+nix-shell voices.nix --run 'python3 workflow_transfer.py'
+python3 workflow_trials.py --model small-role --suite transfer --support 0.86 \
+  --resume "$W/transfer-text.jsonl"
+python3 workflow_trials.py --model small-role --suite transfer --support 0.86 \
+  --audio default --speech-floor 0.5 --resume "$W/transfer-spoken.jsonl"
+python3 workflow_trials.py --summary "$W/transfer-text.jsonl" "$W/transfer-spoken.jsonl" --by lang
+```
+
+Recordings are stored under the language and a digest of the intended request. The timed run records a digest of the actual WAV. Reuse those recordings for comparisons. Synthesis may vary between runs. The cases are now in the branch and should be treated as a regression suite for future work.

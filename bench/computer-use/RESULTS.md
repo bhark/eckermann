@@ -2,6 +2,8 @@
 
 **Keep control in the disposable desktop.** The general controller distinguishes more requests and handles a selection or an open dialog. It can still change the wrong text and report success. The normal application, system shortcut and host desktop remain unchanged.
 
+For the newer CPU planner, see [spoken editing results](WORKFLOW_RESULTS.md), including exact document checks and timings from audio to first input.
+
 ## Visible word editing · 17 December 2026
 
 [Reproduce these runs](DOCUMENTS.md). The specialist is opt-in. The general controller remains the lab default. All timings below come from a shared Linux workstation. They exclude speech, loading and desktop setup unless stated. There are no Apple silicon measurements.
