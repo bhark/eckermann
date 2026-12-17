@@ -12,6 +12,7 @@ from reading import Word
 from workflow_cards import cases
 from workflow_dialogue import GRID, TURN
 from workflow_practice import Practice, grade
+from workflow_voice_bench import inputs, measure
 
 
 class Exercises(unittest.TestCase):
@@ -81,6 +82,29 @@ class Exercises(unittest.TestCase):
             self.assertTrue(plan)
             self.assertIn(spec["app"], ("pad", "geany", "writer"))
             self.assertTrue(goal)
+
+    def test_recorded_benchmark_only_sends_wavs_and_blocks_uncertain_words(self):
+        names = {name for name, *_ in cases()}
+        for lang in ("en", "da"):
+            self.assertEqual({name for name, _, _ in inputs(lang)}, names)
+        examples = list(inputs("en"))
+        helper = Mock(stdin=io.StringIO())
+        replies = [
+            json.dumps(dict(kind="command", text=phrase, scores=[0.99 if i else 0.1]))
+            for i, (_, phrase, _) in enumerate(examples)
+        ]
+        helper.stdout = io.StringIO("\n".join([replies[0], *replies, *replies]))
+        practice = Mock()
+        practice.attempt.return_value = ("match", 4)
+        report = measure(practice, helper, Path("folder"), "en", 2)
+        lines = helper.stdin.getvalue().splitlines()
+        self.assertEqual(len(lines), 25)
+        self.assertTrue(all(line.startswith("wav\tfolder/recordings/") for line in lines))
+        self.assertEqual(report["trials"], 24)
+        self.assertEqual(report["normalized_exact"], 24)
+        self.assertEqual(report["outcomes"], {"speech_pause": 2, "match": 22})
+        self.assertEqual(practice.attempt.call_count, 22)
+        self.assertNotIn(examples[1][1], json.dumps(report))
 
     @unittest.skipUnless(os.getenv("LAB_PRACTICE"), "requires local exercise bundle")
     def test_local_bundle(self):

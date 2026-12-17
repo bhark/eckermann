@@ -3,22 +3,19 @@
 import argparse
 import hashlib
 import json
-import re
 import subprocess as sp
 import tarfile
-import time
 from pathlib import Path
 
 from evaluation import CONTRAST
 from fetch import ROOT
 from report import times
+from speech_stream import listen_scored as listen_scored
+from speech_stream import minimum_score as minimum_score
+from speech_stream import norm as norm
 
 PROMPT = "Markér ordet, erstat den sidste tekst, fortryd, fjern eller tilføj et punktum."
 REFERENCE_SHA = "84f731c8393f1ea0bcabee26ba6a9a797ec331b8ab4144054a2722955df803b6"
-
-
-def norm(text):
-    return re.findall(r"\w+", text.casefold())
 
 
 def edits(a, b):
@@ -59,28 +56,6 @@ def commands(folder):
 def listen(proc, wav, context=""):
     event, ms = listen_scored(proc, wav, context)
     return event["text"], ms
-
-
-def minimum_score(event):
-    scores = event.get("scores")
-    if (
-        not isinstance(scores, list)
-        or not scores
-        or not all(type(v) in (float, int) and 0 <= v <= 1 for v in scores)
-    ):
-        return 0.0
-    return min(scores)
-
-
-def listen_scored(proc, wav, context=""):
-    if any(c in str(wav) + context for c in "\t\n\r"):
-        raise ValueError("Invalid input to speech stream")
-    start = time.monotonic()
-    print(f"wav\t{wav}\t{context}", file=proc.stdin, flush=True)
-    response = json.loads(proc.stdout.readline())
-    if response["kind"] != "command":
-        raise RuntimeError(response)
-    return response, round((time.monotonic() - start) * 1000)
 
 
 def compare(items):

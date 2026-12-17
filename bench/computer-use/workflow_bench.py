@@ -68,7 +68,8 @@ def pack_runner(folder):
     modules = (
         "agent document_control fetch page_policy reading workflow_bench workflow_cards "
         "workflow_control workflow_dialogue workflow_features workflow_light workflow_policy "
-        "workflow_practice workflow_read workflow_small workflow_sources workflow_verifier"
+        "workflow_practice workflow_read workflow_small workflow_sources workflow_verifier "
+        "speech_stream workflow_voice_bench"
     )
     for name in modules.split():
         shutil.copyfile(lab / (name + ".py"), scripts / (name + ".py"))
@@ -76,7 +77,7 @@ def pack_runner(folder):
     shutil.copyfile(lab / "LAPTOP.md", folder / "README.md")
 
 
-def make(name, support, practice=False):
+def make(name, support, practice=False, recordings=False):
     # Only creation needs the Linux guest. Never package screen traces supplied by a user.
     from desktop import desktop
 
@@ -111,6 +112,10 @@ def make(name, support, practice=False):
 
         build(folder / "exercises")
         pack_runner(folder)
+        if recordings:
+            from workflow_voice_bench import make as make_recordings
+
+            make_recordings(folder)
     hashes = {str(p.relative_to(folder)): checksum(p) for p in folder.rglob("*") if p.is_file()}
     manifest = dict(version=1, model=name, support=support, sha256=hashes)
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -215,6 +220,7 @@ if __name__ == "__main__":
     p.add_argument("--support", type=float, default=None, help="Include a verifier in a new bundle")
     p.add_argument("--repeat", type=int, default=20)
     p.add_argument("--practice", action="store_true", help="Include before and after exercises")
+    p.add_argument("--recordings", action="store_true", help="Include synthetic command WAVs")
     p.add_argument(
         "--ocr",
         action="store_true",
@@ -223,6 +229,8 @@ if __name__ == "__main__":
     args = p.parse_args()
     if args.practice and not args.make:
         p.error("Use --practice when making a new bundle")
+    if args.recordings and not args.practice:
+        p.error("Use --recordings with --practice")
     if args.repeat < 1 or (
         args.support is not None and (not args.make or not 0 <= args.support <= 1)
     ):
@@ -231,6 +239,6 @@ if __name__ == "__main__":
         )
     os.umask(0o077)
     if args.make:
-        make(args.make, args.support or 0, args.practice)
+        make(args.make, args.support or 0, args.practice, args.recordings)
     else:
         print(json.dumps(run(args.bundle, args.repeat, args.ocr), indent=2))

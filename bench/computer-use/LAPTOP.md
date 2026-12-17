@@ -37,3 +37,17 @@ The exercise reads no microphone, screen or clipboard. The app you use for dicta
 This tests CPU planning and static checks with word boxes already available. It reports process memory, startup time and median and 95th percentile latency in milliseconds. It excludes speech recognition, screen capture, editor response and input dispatch. The optional `--ocr` mode also reads pixels and needs tesserocr with English and Danish trained data.
 
 Keep the folder private. It contains derived model assets including the [multilingual sentence encoder](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2). See the [experiment data guide](https://github.com/bhark/eckermann/blob/feat/computer-use-lab/bench/computer-use/WORKFLOW_DATA.md) for sources and terms.
+
+## Optional recorded speech benchmark
+
+If the bundle was built with `--recordings`, it includes 12 synthetic prompts in each language. Use the same native Python environment as above. Supply a trusted local `command_audio` example built for this machine from this branch, plus Eckermann's normal speech model and Silero VAD files. These are separate from the bundle. Build the helper from a configured repository checkout with `cargo build --locked --release --manifest-path src-tauri/Cargo.toml --example command_audio`. A Linux binary cannot run on the Mac.
+
+Run from the bundle directory. Set `HELPER` to the native executable and `MODELS` to the directory containing the speech weights. For example, with the regular English model installed locally, run
+
+```sh
+.venv/bin/python -B lab/workflow_voice_bench.py --bundle . --lang en \
+  --helper "$HELPER" --model "$MODELS/ggml-large-v3-turbo-q8_0.bin" \
+  --vad "$MODELS/ggml-silero-v6.2.0.bin" --repeat 3
+```
+
+For Danish, set `--lang da` and give `--model` the path to `ggml-edda-v0.2-q8_0.bin`. The default uses the helper's configured backend. Add `--cpu` to test CPU-only speech in a separate run. The runner sends only prerecorded file paths to the helper. It never requests microphone input. It measures the time from submitting a WAV to deciding on a plan or pausing, with the words on the starting screen already available. It excludes speaking time, OCR, desktop input and application response. The first warm-up is excluded. The summary gives the command count including repetitions, transcription matches ignoring case and punctuation, action matches, different plans and pauses. The targets are fixed and some commands refer to words from another language. These measurements do not predict your personal accuracy.
