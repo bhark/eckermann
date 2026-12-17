@@ -71,7 +71,9 @@ def locate(step, words, size):
     for i, value in enumerate(raw):
         if value == tokens[0] and raw[i : i + len(tokens)] == tokens:
             matches.append(words[i : i + len(tokens)])
-    if not matches or (not n and len(matches) != 1) or n > len(matches):
+    # An OCR omission can make a later occurrence look like the first.
+    # Require evidence of repetition for an ordinal reference.
+    if not matches or (not n and len(matches) != 1) or (n and len(matches) < max(n, 2)):
         raise ValueError("target missing or ambiguous")
     span = matches[max(0, n - 1)]
     if min(w.confidence for w in span) < 55:

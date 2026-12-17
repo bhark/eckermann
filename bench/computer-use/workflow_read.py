@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 
 from reading import Reader
+from workflow_policy import clean_word
 
 
 def spans(flags, gap):
@@ -148,6 +149,16 @@ def plain(token):
     )
 
 
+def variants(token):
+    # OCR in a second language must independently confirm the exact spelling
+    # at this position. These forms only choose lines for that extra read.
+    text = plain(token)
+    forms = {text.replace("æ", "ae").replace("ø", v) for v in ("o", "e")}
+    if "å" in token:
+        forms.add(token.replace("å", "&"))
+    return forms
+
+
 def reread(image, words, reader, keys):
     """Raise weak confidence only for the same text at the same place in a second reading."""
     weak = {
@@ -155,8 +166,10 @@ def reread(image, words, reader, keys):
         for w in words
         if w.confidence < 55 and w.text.strip(",.;:!?()[]|").casefold() in keys
     }
-    accents = {plain(k) for k in keys if k != plain(k)}
-    disputed = {w.line for w in words if plain(w.text) in accents and w.text.casefold() not in keys}
+    accents = {v for k in keys for v in variants(k) if v != k}
+    disputed = {
+        w.line for w in words if clean_word(w.text) in accents and clean_word(w.text) not in keys
+    }
     updates = {}
     for line in sorted(weak | disputed)[:4]:
         group = [w for w in words if w.line == line]
@@ -171,9 +184,9 @@ def reread(image, words, reader, keys):
                 if new.text == word.text and new.confidence > word.confidence:
                     updates[word] = replace(word, confidence=new.confidence)
                 elif (
-                    new.text.casefold() in keys
+                    clean_word(new.text) in keys
                     and new.confidence >= 80
-                    and plain(word.text) == plain(new.text)
+                    and clean_word(word.text) in variants(clean_word(new.text))
                 ):
                     updates[word] = replace(word, text=new.text, confidence=new.confidence)
     return [updates.get(w, w) for w in words]

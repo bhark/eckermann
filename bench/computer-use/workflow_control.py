@@ -2,6 +2,7 @@
 
 import re
 import time
+from dataclasses import replace
 
 import numpy as np
 from PIL import ImageChops
@@ -9,8 +10,8 @@ from PIL import ImageChops
 from document_control import changed, inspect_line, selected
 from reading import decode, lines
 from workflow_dialogue import GRID, TURN
-from workflow_policy import LIMIT, basic, locate, propose, target
-from workflow_read import box_for, reread, secondary, spans, surface
+from workflow_policy import LIMIT, basic, clean_word, locate, propose, target
+from workflow_read import box_for, reread, secondary, spans, surface, variants
 
 
 def literal(text, source, flags=0):
@@ -141,6 +142,17 @@ def check(steps, instruction, recent, words, size):
         raise ValueError("invalid instruction length")
     if "ctrl+z" in steps and (not recent.strip() or steps != ["ctrl+z"]):
         raise ValueError("no isolated recent insertion to undo")
+    if any(s.startswith("=") for s in steps):
+        # A misheard fragment consisting entirely of copied text provides
+        # no independent indication that a replacement was requested.
+        copied = {
+            part.casefold()
+            for step in steps
+            if step.startswith(("@", "="))
+            for part in (step[3:] if step.startswith("@") else step[1:]).split()
+        }
+        if not set(re.findall(r"[^\W_]+", instruction.casefold())) - copied:
+            raise ValueError("no instruction beyond the copied words")
     section = "ctrl+F12" in steps and steps[0].startswith("@")
     if section:
         if steps[1:10] != [
@@ -186,7 +198,24 @@ def check(steps, instruction, recent, words, size):
                     raise ValueError("target not grounded in speech")
             if n > 2:
                 raise ValueError("unsupported ordinal")
-            locate(step, words, size)
+            _, span = locate(step, words, size)
+            if len(steps) == 1 and len(span) == 1:
+                # If an adjacent word in the request also appears beside the
+                # selection on screen, a one-word prediction can be incomplete.
+                idx = words.index(span[0])
+                parts = re.findall(r"[^\W_]+", instruction.casefold())
+                for j, part in enumerate(parts):
+                    if part != token:
+                        continue
+                    for direction in (-1, 1):
+                        k, p = idx + direction, j + direction
+                        if (
+                            0 <= k < len(words)
+                            and 0 <= p < len(parts)
+                            and words[k].line == span[0].line
+                        ):
+                            if clean_word(words[k].text) in variants(parts[p]) | {parts[p]}:
+                                raise ValueError("possible incomplete phrase")
             referenced.update(token.split())
         else:
             basic(step)
@@ -282,6 +311,68 @@ def highlight(before, after, span):
     top = min(w.box[1] for w in span)
     bottom = max(w.box[3] for w in span)
     return selected(before, after, (left, top, right, bottom))
+
+
+def inset(image, word, leading):
+    """Find a visible gap between an outer punctuation mark and the selected phrase."""
+    raw = word.text
+    mark = raw[0] if leading else raw[-1]
+    if mark.isalnum():
+        return 0
+    neighbor = raw[1] if leading else raw[-2]
+    if not neighbor.isalnum() or mark not in ".,?!:;()[]«»“”\"'":
+        raise ValueError("ambiguous phrase boundary")
+    ink = np.asarray(image.crop(word.box).convert("L")) < 165
+    if not leading:
+        ink = ink[:, ::-1]
+    height, width = ink.shape
+    if mark in ".,":
+        # A period can sit below the overhang of the final letter. Isolate
+        # just the connected ink in the bottom half near the outer edge.
+        ys, xs = np.nonzero(ink)
+        edge = [(int(x), int(y)) for x, y in zip(xs, ys) if x < 3 and y >= height // 2]
+        if not edge:
+            raise ValueError("missing punctuation")
+        stack = [min(edge)]
+        seen = set(stack)
+        while stack:
+            x, y = stack.pop()
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    a, b = x + dx, y + dy
+                    if 0 <= a < width and 0 <= b < height and ink[b, a] and (a, b) not in seen:
+                        stack.append((a, b))
+                        seen.add((a, b))
+        end = max(x for x, _ in seen) + 1
+        if end > min(height // 2, width // 2) or min(y for _, y in seen) < height // 3:
+            raise ValueError("punctuation touches a letter")
+        return end
+    runs = spans(ink.any(axis=0), 0)
+    if len(runs) < 2:
+        raise ValueError("no visible punctuation gap")
+    for i, (_, end) in enumerate(runs[:-1]):
+        start = runs[i + 1][0]
+        if start > height or start > width / 2:
+            break
+        # Curly quotes can have two separate strokes above the baseline.
+        if mark in '“”"' and not ink[height // 2 :, start : runs[i + 1][1]].any():
+            continue
+        return (start + end + 1) // 2
+    raise ValueError("punctuation boundary not confirmed")
+
+
+def phrase_edges(image, move, span):
+    if len(span) < 2:
+        return move, span
+    left = inset(image, span[0], True)
+    right = inset(image, span[-1], False)
+    if not left and not right:
+        return move, span
+    move = dict(move, x=move["x"] + left, x2=move["x2"] - right)
+    span = list(span)
+    span[0] = replace(span[0], box=(move["x"], *span[0].box[1:]))
+    span[-1] = replace(span[-1], box=(*span[-1].box[:2], move["x2"], span[-1].box[3]))
+    return move, span
 
 
 def clusters(points):
@@ -428,6 +519,11 @@ def run(
         row["prefetched"] = True
     else:
         words = reader(image)
+    visible = {
+        k for k in re.findall(r"[^\W_]+", instruction.casefold()) if set(k).intersection("æøåöä")
+    }
+    if visible:
+        words = reread(image, words, reader, visible)
     row["read_ms"] = elapsed()
     if stopped():
         return "interrupted"
@@ -486,6 +582,7 @@ def run(
         if step.startswith("@"):
             try:
                 move, mark = locate(step, words, image.size)
+                move, mark = phrase_edges(image, move, mark)
             except ValueError as exc:
                 return pause(str(exc))
         else:

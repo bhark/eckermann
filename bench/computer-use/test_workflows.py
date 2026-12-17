@@ -27,6 +27,8 @@ from workflow_control import (
     check,
     formatting_controls,
     grid,
+    inset,
+    phrase_edges,
     run,
     table_panel,
 )
@@ -34,7 +36,7 @@ from workflow_data import heldout, records
 from workflow_dialogue import GRID, TURN, Clarification, dimensions_only
 from workflow_features import aligned
 from workflow_policy import basic, locate
-from workflow_read import caret, spans, surface
+from workflow_read import caret, reread, spans, surface
 from workflow_small import ACTIONS, VOCAB, labels, tokens
 from workflow_small import decode as decode_plan
 from workflow_speech import task
@@ -75,6 +77,18 @@ class Inputs(unittest.TestCase):
                 locate("@0 Oslo Bergen", [self.words[0], other], SIZE)
         with self.assertRaises(ValueError):
             locate("@0 Oslo Bergen", self.words, (960, 540))
+
+    def test_require_visible_repetition_for_an_ordinal(self):
+        with self.assertRaises(ValueError):
+            locate("@1 Oslo", [word("Oslo")], SIZE)
+        _, selected = locate("@1 Oslo", self.words, SIZE)
+        self.assertEqual(selected, self.words[:1])
+
+    def test_command_must_say_more_than_the_arguments(self):
+        with self.assertRaisesRegex(ValueError, "copied words"):
+            check(["@0 Bergen", "=Paris"], "Paris Bergen.", "", self.words, SIZE)
+        with self.assertRaisesRegex(ValueError, "incomplete phrase"):
+            check(["@0 Bergen"], "Select Oslo Bergen", "", self.words, SIZE)
 
     def test_limits(self):
         for step in ["ctrl+s", "alt+Tab", "=abc\n", "=abc/def", "=a_b", "=a:b", "="]:
@@ -189,6 +203,40 @@ class Inputs(unittest.TestCase):
 
 
 class Perception(unittest.TestCase):
+    def test_secondary_read_needs_the_requested_spelling_and_position(self):
+        image = Image.new("RGB", (200, 80), "white")
+        words = [word("vaerk"), word("smer", 75), word("&ret", 132)]
+        keys = {"værk", "smør", "året"}
+        with patch(
+            "workflow_read.secondary",
+            return_value=[word("værk"), word("smør", 75), word("året", 132)],
+        ):
+            fixed = reread(image, words, Mock(), keys)
+            self.assertEqual([w.text for w in fixed], ["værk", "smør", "året"])
+        with patch(
+            "workflow_read.secondary",
+            return_value=[word("værk", 30), word("smør", 75, 58), word("øret", 132)],
+        ):
+            self.assertEqual(reread(image, words, Mock(), keys), words)
+
+    def test_trim_drag_to_ink_including_an_overhang(self):
+        image = Image.new("RGB", (120, 80), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((20, 30, 22, 47), fill="black")
+        draw.rectangle((25, 30, 59, 47), fill="black")
+        draw.rectangle((70, 30, 105, 47), fill="black")
+        draw.rectangle((105, 30, 107, 33), fill="black")
+        draw.rectangle((107, 45, 109, 47), fill="black")
+        words = [word("(tall"), word("tower.", 70)]
+        move, span = locate("@0 tall tower", words, SIZE)
+        result, marked = phrase_edges(image, move, span)
+        self.assertEqual((result["x"], result["x2"]), (24, 107))
+        self.assertEqual((marked[0].box[0], marked[-1].box[2]), (24, 107))
+        self.assertEqual(words[0].box[0], 20)
+        draw.rectangle((105, 30, 109, 47), fill="black")
+        with self.assertRaises(ValueError):
+            inset(image, words[-1], False)
+
     def test_surface_and_caret(self):
         a = np.zeros((200, 400), np.uint8)
         a[25:180, 30:380] = 255
