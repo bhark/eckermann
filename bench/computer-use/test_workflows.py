@@ -22,7 +22,14 @@ from session import Operator, Window
 from speech_check import minimum_score
 from video import Video
 from workflow_bench import checksum, restore
-from workflow_control import check, formatting_controls, grid, run, table_panel
+from workflow_control import (
+    Insertion,
+    check,
+    formatting_controls,
+    grid,
+    run,
+    table_panel,
+)
 from workflow_data import heldout, records
 from workflow_dialogue import GRID, TURN, Clarification, dimensions_only
 from workflow_features import aligned
@@ -32,7 +39,7 @@ from workflow_small import ACTIONS, VOCAB, labels, tokens
 from workflow_small import decode as decode_plan
 from workflow_speech import task
 from workflow_trials import case, dialogues, grade, output, summary
-from workflow_verifier import Encoder, effect, mask, shape
+from workflow_verifier import Encoder, Review, effect, mask, shape
 
 TABLE = ["ctrl+F12", "Tab", "ctrl+a", "4", "Tab", "ctrl+a", "3", "Return"]
 SIZE = (1920, 1080)
@@ -99,6 +106,13 @@ class Inputs(unittest.TestCase):
             check(["ctrl+z"], "undo", "", self.words, SIZE)
         with self.assertRaises(ValueError):
             check(["ctrl+z", "ctrl+z"], "undo", phrase, self.words, SIZE)
+
+    def test_short_target_needs_context(self):
+        words = [word("at")]
+        with self.assertRaisesRegex(ValueError, "short target"):
+            check(["@0 at"], "Vælg at.", "", words, SIZE)
+        check(["@0 at"], "Vælg ordet at.", "", words, SIZE)
+        check(["ctrl+a"], "Vælg alt", "", words, SIZE)
 
     def test_numeric_fields(self):
         for request in ("three rows by 4 columns", "fire kolonner og tre rækker"):
@@ -223,6 +237,59 @@ class Perception(unittest.TestCase):
 
 
 class Execution(unittest.TestCase):
+    def test_require_visible_current_paste(self):
+        state = Insertion()
+        a = Image.new("RGB", (320, 160), "white")
+        b = a.copy()
+        ImageDraw.Draw(b).rectangle((10, 20, 110, 30), fill="black")
+        state.remember(frame(a), frame(a))
+        self.assertFalse(state.matches(frame(a), a))
+        state.remember(frame(a), frame(b))
+        self.assertTrue(state.matches(frame(b), b))
+        blink = b.copy()
+        ImageDraw.Draw(blink).line((112, 20, 112, 34), fill="black")
+        self.assertTrue(state.matches(frame(blink), blink))
+        self.assertFalse(state.matches(frame(b, cursor=(8, 8)), b))
+        ImageDraw.Draw(blink).point((119, 33), fill="black")
+        self.assertFalse(state.matches(frame(blink), blink))
+        with patch("workflow_control.time.monotonic", return_value=state.last[0] + 61):
+            self.assertFalse(state.matches(frame(b), b))
+        row = dict(events=[])
+        send = Mock(return_value=frame(a))
+        reader = Mock()
+        result = run(
+            send,
+            None,
+            "Undo",
+            "Title",
+            row,
+            reader=reader,
+            planner=lambda *a: ["ctrl+z"],
+            insertion=state,
+        )
+        self.assertEqual(result, "paused")
+        self.assertTrue(row["stale_dictation"])
+        send.assert_called_once_with(width=1920)
+        reader.assert_not_called()
+
+    def test_require_nearby_undo_consensus(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder)
+            for count in (4, 5):
+                np.savez(
+                    path / "support.npz",
+                    classes=["?", "ctrl+z"],
+                    vectors=[[0.0], [1.0]],
+                    labels=[0, 1],
+                    undo=np.arange(10, 0, -1).reshape(10, 1) / 10,
+                    positive=np.arange(10) < count,
+                )
+                review = Review(0.86, encoder=lambda _: np.ones((1, 1)), folder=path)
+                row = {}
+                self.assertEqual(bool(review("Undo", ["ctrl+z"], row)), count == 4)
+                self.assertEqual(row["undo_votes"], count)
+                self.assertNotIn("undo_votes", review.verifier.assess("What?", ["?"]))
+
     def execute(self, plan, frames, *, cancel=None, reader=None, prepared=None, verify=None):
         self.row = dict(events=[])
         self.moves = []
@@ -515,6 +582,38 @@ class Training(unittest.TestCase):
     os.getenv("LAB_WORKFLOW"), "requires local CPU policy, support bank and desktop"
 )
 class Application(unittest.TestCase):
+    def test_intervening_edit_preserves_both_insertions(self):
+        events = queue.Queue()
+        ready = threading.Event()
+        remember = Insertion.remember
+
+        def capture(reference, before, after):
+            remember(reference, before, after)
+            if reference.last:
+                ready.set()
+
+        with (
+            desktop(dict(app="pad", doc=""), sp.DEVNULL) as send,
+            Video(send, 1920, None, "") as video,
+            patch.object(Insertion, "remember", capture),
+        ):
+            operator = Operator(
+                send, video, events, os.getenv("LAB_WORKFLOW_MODEL", "small-compact"), "cpu"
+            )
+            try:
+                token = threading.Event()
+                operator.jobs.put(("dictation", "My paragraph.", token))
+                self.assertTrue(ready.wait(5))
+                send(action={"op": "type", "text": " Separate edit."})
+                operator.jobs.put(("command", "Undo what I just dictated.", token))
+                self.assertEqual(events.get(timeout=20)["kind"], "status")
+                result = events.get(timeout=20)
+                self.assertEqual(result["kind"], "result")
+                self.assertIn("no longer current", result["text"])
+                self.assertEqual(send(observe="pad")["doc"], "My paragraph. Separate edit.")
+            finally:
+                operator.close()
+
     def test_hot_command_after_dictation(self):
         events = queue.Queue()
         with (

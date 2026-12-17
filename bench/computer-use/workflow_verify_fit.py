@@ -17,7 +17,7 @@ from workflow_verifier import Encoder, mask, shape
 def support(pages, recent, rich, cap, dictated=0, sections=0, paraphrases=False):
     rng = random.Random(9211)
     groups = defaultdict(set)
-    for _, row in records(
+    data = records(
         pages,
         recent,
         rich,
@@ -26,7 +26,8 @@ def support(pages, recent, rich, cap, dictated=0, sections=0, paraphrases=False)
         dictated=dictated,
         sections=sections,
         paraphrases=paraphrases,
-    ):
+    )
+    for _, row in data:
         steps = row["steps"]
         req = row["request"]
         label = shape(steps)
@@ -60,7 +61,13 @@ def support(pages, recent, rich, cap, dictated=0, sections=0, paraphrases=False)
 def main(args):
     start = time.monotonic()
     data = support(
-        args.pages, args.recent, args.rich, args.cap, args.dictated, args.sections, args.paraphrases
+        args.pages,
+        args.recent,
+        args.rich,
+        args.cap,
+        args.dictated,
+        args.sections,
+        args.paraphrases,
     )
     classes = sorted({label for _, label in data})
     labels = np.array([classes.index(label) for _, label in data], np.int16)
@@ -74,15 +81,37 @@ def main(args):
         flush=True,
     )
     embed = Encoder(args.threads)
-    vectors = []
-    for i in range(0, len(data), args.batch):
-        vectors.append(embed([t for t, _ in data[i : i + args.batch]]).astype(np.float16))
-        if i % (args.batch * 50) == 0:
-            print(i, round(time.monotonic() - start, 1), flush=True)
+
+    def encode(bank):
+        vectors = []
+        for i in range(0, len(bank), args.batch):
+            vectors.append(embed([t for t, _ in bank[i : i + args.batch]]).astype(np.float16))
+            if i % (args.batch * 50) == 0:
+                print(i, round(time.monotonic() - start, 1), flush=True)
+        return np.concatenate(vectors)
+
+    arrays = dict(classes=np.array(classes), labels=labels, vectors=encode(data))
+    if args.repairs:
+        from workflow_repairs import review_examples
+
+        if not (args.recent or args.dictated):
+            raise ValueError("Provide recent insertions for the undo check")
+        recent = records(
+            0,
+            args.recent,
+            0,
+            refreshed=True,
+            augment=True,
+            dictated=args.dictated,
+            paraphrases=args.paraphrases,
+        )
+        bank = review_examples(recent, 2200)
+        arrays.update(undo=encode(bank), positive=np.array([p for _, p in bank]))
+        print("undo", len(bank), "positive", int(arrays["positive"].sum()))
     dest = WORK / (args.name + ".npz")
     tmp = dest.with_suffix(".tmp")
     with tmp.open("wb") as file:
-        np.savez(file, classes=np.array(classes), labels=labels, vectors=np.concatenate(vectors))
+        np.savez(file, **arrays)
     tmp.replace(dest)
     print("exported", len(labels), dest.stat().st_size, "bytes")
 
@@ -90,6 +119,7 @@ def main(args):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--pages", type=int, default=2100)
+    p.add_argument("--repairs", action="store_true")
     p.add_argument("--paraphrases", action="store_true")
     p.add_argument("--sections", type=int, default=0)
     p.add_argument("--recent", type=int, default=1200)

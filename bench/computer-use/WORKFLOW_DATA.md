@@ -58,7 +58,7 @@ Run these commands from the lab shell with training dependencies installed. The 
 
 ```sh
 python3 fetch.py multilingual
-python3 workflow_verify_fit.py --threads 3 --dictated 2000 --sections 1000 --paraphrases
+python3 workflow_verify_fit.py --threads 3 --dictated 2000 --sections 1000 --paraphrases --repairs
 export OMP_THREAD_LIMIT=6
 train_editor() {
   bash learn.sh -u workflow_small_fit.py --checkpoint --pages 2100 --recent 1200 \
@@ -68,6 +68,10 @@ train_editor() {
 train_editor --name small-compact
 train_editor --name small-context --contextual
 ```
+
+The verifier's `--repairs` option builds a separate set of undo examples. It includes discussion, negation, cancellation and references to other changes. The controller rejects an undo without a recent insertion before consulting this set. A proposed undo must have a closer positive example than any negative, meet the minimum similarity and have a strict majority of positive examples among the eight closest neighbors.
+
+For a separate training experiment, run `train_editor --contextual --initial small-context --repairs --epochs 5 --lr 0.00035 --name small-repair`. This initializes from the best saved contextual policy. It samples 22 percent of the original examples alongside new phrasing for corrections. A positive undo requires a verified insertion and undo. The same kind of instruction without recent dictation has a no-input target. The regular contextual policy needs no additional fine-tuning.
 
 The optional CPU checkpoint saves model and optimizer state after each epoch. Rerunning the same command validates the recipe and data digest and resumes from that point. Choose a new name to start over. Training the contextual model uses a local SQLite cache of word vectors. Only training and validation use this cache. The encoder reads the command directly during inference. Export compares the training implementation with CPU inference at several sequence lengths before replacing the local model.
 
@@ -110,7 +114,7 @@ This saves the transcription, token scores and audio digest beside each recordin
 `workflow_rejection.py` draws English requests mentioning unrelated tasks from the validation partition of AgentNet. It applies the same source filters and excludes the editing-related terms used for import. It deduplicates normalized requests, groups numeric variants and reserves a further hash partition for final reporting. The filter can include requests with more than one interpretation. It measures the tendency to act on an unrelated task in a visible editor.
 
 ```sh
-python3 workflow_rejection.py --model small-compact small-context --split dev --support 0 0.9
+python3 workflow_rejection.py --model small-compact small-context --split dev --support 0 0.86
 ```
 
 The test takes screenshots of three sample documents and closes all three guests. Only then does it read the public requests into the planner. The first attempted input raises a local exception. No action reaches a desktop. The report contains aggregate counts. Use `--split test` once the candidate is fixed.

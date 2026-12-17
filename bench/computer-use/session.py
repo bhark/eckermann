@@ -24,6 +24,7 @@ from lab import play
 from reading import Reader, decode
 from speech_check import PROMPT, minimum_score, norm
 from video import Video, difference, thumbnail
+from workflow_policy import DEFAULT_SUPPORT
 
 
 class Gesture:
@@ -141,7 +142,9 @@ def workflow(model):
 class Operator:
     """Serialize actions and subsequent speech without blocking the key listener."""
 
-    def __init__(self, send, video, output, model, device, memory=False, support=0.97, lang="en"):
+    def __init__(
+        self, send, video, output, model, device, memory=False, support=DEFAULT_SUPPORT, lang="en"
+    ):
         self.send, self.video, self.output = send, video, output
         self.model, self.device = model, device
         self.support, self.lang = support, lang
@@ -167,9 +170,11 @@ class Operator:
         prepared = None
         workflows = workflow(self.model)
         if workflows:
+            from workflow_control import Insertion
             from workflow_dialogue import GRID, Clarification
 
             dialogue = Clarification()
+            insertion = Insertion()
         documents = workflows or self.model.startswith("policy-pages-")
         reader = None
         unavailable = None
@@ -182,12 +187,24 @@ class Operator:
                 return
             if recent and not recent[-1].isspace() and text[0] not in " \n.,!?;:":
                 text = " " + text
-            before = self.video.grab()[1] if self.memory else None
+            if self.memory or workflows:
+                previous, before = self.video.grab()
             if token.is_set():
                 return
             self.send(action=validate(dict(op="type", text=text)))
+            if workflows:
+                insertion.clear()
+                for delay in (0.10, 0.20):
+                    if token.wait(delay):
+                        recent = ""
+                        return
+                    pasted, after = self.video.grab()
+                    insertion.remember(previous, pasted)
+                    if insertion.last:
+                        break
             if self.memory:
-                after = self.video.grab()[1]
+                if not workflows:
+                    after = self.video.grab()[1]
                 self.memory.remember(text, [], "dictated", before, after)
             recent = text
 
@@ -209,6 +226,8 @@ class Operator:
                 if workflows and kind in ("reset", "uncertain", "dictation"):
                     dialogue.clear()
                 if kind == "reset":
+                    if workflows:
+                        insertion.clear()
                     self.hints = None
                     question = recent = ""
                     candidate = prepared = None
@@ -332,6 +351,7 @@ class Operator:
                             recent,
                             row,
                             dialogue=dialogue,
+                            insertion=insertion,
                             memory=context,
                             cancelled=token,
                             video=self.video,
@@ -402,9 +422,13 @@ class Operator:
                     outcome, message = "error", str(exc)
                 if workflows and (token.is_set() or outcome != "ask"):
                     dialogue.clear()
-                if workflows and any(e["action"]["op"] != "ask" for e in row["events"]):
+                if workflows and (
+                    row.get("stale_dictation")
+                    or any(e["action"]["op"] != "ask" for e in row["events"])
+                ):
                     # An interrupted edit may have changed the undo stack.
                     recent = ""
+                    insertion.clear()
                     prepared = None
                 paused = outcome not in ("done", "unchanged")
                 if self.memory:
@@ -412,6 +436,8 @@ class Operator:
                     self.memory.remember(text, row["events"], outcome, before, after)
                 if not paused:
                     recent = ""
+                    if workflows:
+                        insertion.clear()
                     for part, session in pending:
                         insert(part, session)
                     pending.clear()
@@ -441,7 +467,7 @@ class Window:
             args.model,
             args.device,
             getattr(args, "memory", False),
-            getattr(args, "support", 0.97),
+            getattr(args, "support", DEFAULT_SUPPORT),
             getattr(args, "lang", "en"),
         )
         self.turn = 0
@@ -646,6 +672,7 @@ def main():
             "small-edit",
             "small-contrast",
             "small-context",
+            "small-repair",
             "small-compact",
             "small-language",
             "tiny",
@@ -664,7 +691,7 @@ def main():
     parser.add_argument(
         "--support",
         type=float,
-        default=0.97,
+        default=DEFAULT_SUPPORT,
         help="Minimum language support for workflow edits. Set to zero for the unverified experiment.",
     )
     parser.add_argument(

@@ -17,6 +17,40 @@ def literal(text, source, flags=0):
     return bool(re.search(r"(?<!\w)" + re.escape(text) + r"(?!\w)", source, flags))
 
 
+class Insertion:
+    """Keep one short-lived screen reference for the last live paste."""
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.last = None
+
+    def remember(self, before, after):
+        self.clear()
+        if before["cursor"] == after["cursor"] and changed(decode(before), decode(after)):
+            self.last = time.monotonic(), after
+
+    def matches(self, frame, image):
+        if self.last is None:
+            return False
+        when, pasted = self.last
+        if time.monotonic() - when > 60 or pasted["cursor"] != frame["cursor"]:
+            return False
+        if frame["image"] == pasted["image"]:
+            return True
+        old = decode(pasted)
+        if old.size != image.size:
+            return False
+        # A blinking caret in the guest is a single narrow vertical stroke.
+        delta = ImageChops.difference(old, image).convert("L").point(lambda x: 255 if x > 42 else 0)
+        box = delta.getbbox()
+        if not box:
+            return False
+        x, y, right, bottom = box
+        return right - x <= 2 and 10 <= bottom - y <= 44 and delta.histogram()[255] >= bottom - y
+
+
 def validate_dialog(steps, instruction):
     """Only permit two bounded numeric fields in a complete modal interaction."""
     if (
@@ -129,6 +163,10 @@ def check(steps, instruction, recent, words, size):
         if step.startswith("@"):
             n, text = target(step)
             token = text.casefold()
+            # A very short transcript may have lost a letter that changes the
+            # entire instruction. Ask for enough context to identify the word.
+            if text.isalpha() and len(text) <= 2 and len(re.findall(r"\w+", instruction)) <= 2:
+                raise ValueError("give more context for this short target")
             if referenced.intersection(token.split()):
                 raise ValueError("dependent targets")
             if not literal(text, instruction, re.I):
@@ -351,6 +389,7 @@ def run(
     planner=propose,
     verifier=None,
     dialogue=None,
+    insertion=None,
 ):
     start = time.monotonic()
 
@@ -371,6 +410,9 @@ def run(
     if stopped():
         return "interrupted"
     frame, image = capture()
+    if recent and insertion is not None and not insertion.matches(frame, image):
+        row["stale_dictation"] = True
+        return pause("recent dictation is no longer current, repeat the edit with a visible target")
     response = instruction
     if TURN.strip() in instruction:
         return pause("invalid turn separator")

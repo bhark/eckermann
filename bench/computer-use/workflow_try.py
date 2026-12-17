@@ -12,6 +12,7 @@ from fetch import ROOT
 from replay import replay
 from workflow_dialogue import GRID, Clarification
 from workflow_engine import editor, engine, sample
+from workflow_policy import DEFAULT_SUPPORT
 
 
 def run(args, request):
@@ -82,10 +83,10 @@ def run(args, request):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--model", default="small-compact")
+    p.add_argument("--model", default="small-context")
     p.add_argument("--device", default="cpu")
     p.add_argument("--speech-floor", type=float, default=0.5)
-    p.add_argument("--support", type=float, default=0.97)
+    p.add_argument("--support", type=float, default=DEFAULT_SUPPORT)
     p.add_argument("--threshold", type=float, default=0.0)
     p.add_argument("--lang", choices=("da", "en"), default="en")
     p.add_argument("--editor", choices=("pad", "geany", "writer"), default="pad")

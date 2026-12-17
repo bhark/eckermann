@@ -119,6 +119,10 @@ class Verifier:
             self.classes = data["classes"].tolist()
             self.vectors = data["vectors"].astype(np.float32)
             self.labels = data["labels"]
+            self.undo = None
+            if "undo" in data:
+                self.undo = data["undo"].astype(np.float32)
+                self.positive = data["positive"]
         self.effects = [effect(name) for name in self.classes]
         self.encoder = encoder or Encoder(path=inference_path())
 
@@ -133,9 +137,21 @@ class Verifier:
         except ValueError:
             return result
         # A single query should not fan out into a threaded BLAS worker pool.
-        scores = np.einsum("ij,j->i", self.vectors, v)
-        same = np.asarray([e == self.effects[label] for e in self.effects])[self.labels]
+        votes = {}
+        if steps == ["ctrl+z"] and self.undo is not None:
+            # check() has already rejected stale references. Compare only
+            # against situations where a prior insertion is available.
+            scores = np.einsum("ij,j->i", self.undo, v)
+            same = self.positive
+            # One close match can obscure a negation or a reference to an
+            # earlier insertion. Also require a majority among the nearest eight.
+            nearest = np.argpartition(-scores, 7)[:8]
+            votes["undo_votes"] = int(same[nearest].sum())
+        else:
+            scores = np.einsum("ij,j->i", self.vectors, v)
+            same = np.asarray([e == self.effects[label] for e in self.effects])[self.labels]
         return dict(
+            **votes,
             support=round(float(scores[same].max()), 5),
             alternative=round(float(scores[~same].max()), 5),
             verifier_ms=round((time.monotonic() - start) * 1000),
@@ -154,6 +170,10 @@ class Review:
     def __call__(self, request, steps, row):
         detail = self.verifier.assess(request, steps)
         row.update(detail)
-        if detail["support"] < self.minimum or detail["support"] <= detail["alternative"]:
+        if (
+            detail["support"] < self.minimum
+            or detail["support"] <= detail["alternative"]
+            or detail.get("undo_votes", 8) <= 4
+        ):
             return "uncertain instruction, try rephrasing the whole request"
         return None

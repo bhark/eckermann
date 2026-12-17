@@ -123,6 +123,10 @@ def dataset(args, validation, device):
         from workflow_contrasts import contrasted
 
         data = contrasted(data, args.seed)
+    if args.repairs and not validation:
+        from workflow_repairs import extras
+
+        data = extras(data, rehearsal=True)
     for _, row in data:
         words, x = tokens(row["request"], row["recent"][-350:], row["screen"])
         try:
@@ -269,6 +273,13 @@ def main(args):
     train = dataset(args, False, device)
     val = dataset(args, True, device)
     model = Policy(contextual=args.contextual).to(device)
+    if args.initial:
+        parent = WORK / (args.initial + ".pt")
+        snapshot = torch.load(parent, map_location="cpu", weights_only=True)
+        if snapshot["recipe"]["vocabulary"] != VOCAB:
+            raise ValueError("Incompatible action vocabulary")
+        model.load_state_dict(snapshot["chosen"])
+        del snapshot
     print("parameters", sum(p.numel() for p in model.parameters()))
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     scheduler = torch.optim.lr_scheduler.OneCycleLR(
@@ -285,6 +296,13 @@ def main(args):
             raise ValueError("Checkpoints require CPU training")
         checkpoint = WORK / (args.name + ".pt")
         recipe = vars(args).copy()
+        if not args.repairs:
+            recipe.pop("repairs")
+        if not args.initial:
+            recipe.pop("initial")
+        else:
+            with parent.open("rb") as f:
+                recipe["base_digest"] = hashlib.file_digest(f, "sha256").hexdigest()
         recipe["vocabulary"] = VOCAB
         digest = hashlib.sha256()
         for data in (train, val):
@@ -362,6 +380,8 @@ if __name__ == "__main__":
         action="store_true",
         help="Save and resume the CPU training state between epochs",
     )
+    p.add_argument("--repairs", action="store_true")
+    p.add_argument("--initial", help="Initialize from a saved CPU training run")
     p.add_argument("--contextual", action="store_true")
     p.add_argument("--contrasts", action="store_true")
     p.add_argument("--refreshed", action="store_true")
@@ -381,5 +401,11 @@ if __name__ == "__main__":
     a = p.parse_args()
     if not a.name.startswith("small-") or not a.name.replace("-", "").isalnum():
         p.error("Expected small- followed by a model name")
+    if a.initial and (
+        a.name == a.initial
+        or not a.initial.startswith("small-")
+        or not a.initial.replace("-", "").isalnum()
+    ):
+        p.error("Expected a distinct small model checkpoint")
     os.umask(0o077)
     main(a)

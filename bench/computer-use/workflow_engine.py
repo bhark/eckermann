@@ -8,14 +8,21 @@ from contextlib import ExitStack, closing, contextmanager
 from agent import server
 from desktop import desktop
 from workflow_control import run
-from workflow_policy import propose
+from workflow_policy import DEFAULT_SUPPORT, propose
 from workflow_read import PageReader
 
 
 @contextmanager
 def editor(spec):
     """Start an isolated application before timing a scripted command."""
-    with desktop(spec, sp.DEVNULL) as send:
+    with ExitStack() as stack:
+        try:
+            send = stack.enter_context(desktop(spec, sp.DEVNULL))
+        except RuntimeError as err:
+            # Only retry a missing initial window, before the first command.
+            if str(err) != f"{spec['app']} did not open":
+                raise
+            send = stack.enter_context(desktop(spec, sp.DEVNULL))
         # Writer asynchronously populates rulers and status bars after opening.
         # A spoken command would normally arrive well after this first update.
         if spec["app"] == "writer":
@@ -49,7 +56,7 @@ def review(support, planner=None):
 
 
 @contextmanager
-def engine(name, device, threshold=0.0, support=0.97):
+def engine(name, device, threshold=0.0, support=DEFAULT_SUPPORT):
     with ExitStack() as stack:
         try:
             post, planner = stack.enter_context(model(name, device, threshold))

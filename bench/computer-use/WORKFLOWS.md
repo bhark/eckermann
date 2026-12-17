@@ -25,13 +25,15 @@ The runner prints the proposed plan, outcome, duration and saved document. The o
 
 For a live session, run `python3 session.py --model small-context --sample --lang en` in a graphical session. Use `--editor writer` for the short title and two-word sample. Tap F2 to start, then hold F2 while speaking an edit. Release to submit. Escape cancels. See [the window guide](README.md#try-the-focused-lab-window) for dictation buffering and cancellation. The worker starts reading the screen as you speak and reuses a reading only for an identical frame. It drops the local controller after a minute of inactivity.
 
+The live workflow remembers one post-paste screen for up to 60 seconds. A new command using this context requires a visible change from the paste, a matching screen and a stationary pointer. A single narrow blinking caret is tolerated. If this check fails, the session pauses and clears the reference. Screen comparison cannot establish the contents of the application's undo stack. The scripted trials start with their own fresh editor and insertion and do not test continuity across live turns.
+
 A request with three cells and four columns does not establish a row count. The planner can ask for both dimensions. Answer once within 30 seconds, for example “three rows and four columns”. The same screen and pointer must still be present. The text runner accepts this short answer with `--answer`. For other questions, repeat the complete edit. Any change already made before a pause can remain in the document.
 
 ## What runs
 
 - The model predicts a sequence of keyboard chords, text spans, pointer selections or a no-input response. It can copy from speech, recent dictation or words read on screen. The compact model uses one CPU pass. The contextual model adds pretrained word representations of the spoken request.
-- Before any input, the controller checks the whole proposed sequence. It restricts destructive keys, demands a visible anchor and literal replacement text, and checks both numbers against their units. Some programs require visible menus or a specific document arrangement. Unsupported sequences pause.
-- The optional language check compares the proposed action sequence with examples of similar requests. The default minimum similarity is 0.97. Cosine similarity measures the distance between example and request embeddings. For controlled comparisons use `--support 0` to disable this check. All physical input checks remain active.
+- Before any input, the controller checks the whole proposed sequence. It restricts destructive keys, demands a visible anchor and literal replacement text, and checks both numbers against their units. A command of two words or fewer needs more context to target a one- or two-letter word. Some programs require visible menus or a specific document arrangement. Unsupported sequences pause.
+- The optional language check compares the proposed action sequence with examples of similar requests. The default minimum similarity is 0.86. The closest request embedding by cosine similarity must support the proposed action. The undo check also requires agreement from at least five of the eight nearest examples when built with `--repairs`. For controlled comparisons use `--support 0` to disable this check. All physical input checks remain active.
 - During execution the controller checks for a stale screen or pointer, verifies selection highlights and rereads replacements. It checks the paragraph split before continuing a multi-section edit. It looks for the dimension fields before typing in a table dialog, then measures grid lines. The model never reads the document file or the application's accessibility tree.
 - The grader runs separately after the action loop. It checks full text and selection in Mousepad and Geany or saved ODT paragraphs, headings and grid dimensions in Writer. The controller cannot see those answers. A visible change can still be the wrong change.
 
@@ -39,7 +41,7 @@ A request with three cells and four columns does not establish a row count. The 
 
 ```sh
 export W=/data/eckermann/computer-use/workflows
-python3 workflow_trials.py --model small-context --suite development --support 0.97 > "$W/dev.jsonl"
+python3 workflow_trials.py --model small-context --suite development --support 0.86 > "$W/dev.jsonl"
 python3 workflow_trials.py --summary "$W/dev.jsonl" --by app
 LAB_WORKFLOW=1 LAB_WINDOW=1 LAB_DESKTOP=1 xvfb-run -a python3 -m unittest -v
 ```
@@ -55,7 +57,7 @@ To reduce resident memory on the inference machine, build an indexed vocabulary 
 ```sh
 bash learn.sh workflow_light.py
 LAB_MAPPED=1 python3 -m unittest test_workflows.Training.test_disk_backed_language_model
-python3 workflow_bench.py --make small-context --support 0.9
+python3 workflow_bench.py --make small-context --support 0.86
 ```
 
 The converter moves the initial word lookup outside the graph. It retains the original quantized bytes. The tokenizer loads the possible pieces for each normalized request and runs the same unigram decoder on them. A reserved token or excessively long command is rejected. The converted files live in `models/multilingual/mapped` under the project data root.
