@@ -1,0 +1,440 @@
+"""Exercise local policies, pixel checks and the boundaries between collection and control."""
+
+import base64
+import io
+import json
+import os
+import queue
+import subprocess as sp
+import threading
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from desktop import desktop
+from reading import Word
+from session import Operator
+from video import Video
+from workflow_control import check, formatting_controls, grid, run, table_panel
+from workflow_data import heldout, records
+from workflow_dialogue import GRID, TURN, Clarification, dimensions_only
+from workflow_features import aligned
+from workflow_policy import basic, locate
+from workflow_read import caret, spans, surface
+from workflow_small import ACTIONS, VOCAB, labels, tokens
+from workflow_small import decode as decode_plan
+from workflow_speech import task
+from workflow_trials import case, grade, summary
+from workflow_verifier import mask, shape
+
+TABLE = ["ctrl+F12", "Tab", "ctrl+a", "4", "Tab", "ctrl+a", "3", "Return"]
+SIZE = (1920, 1080)
+
+
+def word(text, x=20, confidence=96, line=1):
+    return Word(text, (x, 30, x + 40, 48), confidence, (1, line))
+
+
+def frame(image=None, cursor=(4, 4)):
+    image = image or Image.new("RGB", (320, 160), "white")
+    buf = io.BytesIO()
+    image.save(buf, "PNG")
+    return dict(image=base64.b64encode(buf.getvalue()).decode(), cursor=cursor)
+
+
+class Inputs(unittest.TestCase):
+    def setUp(self):
+        self.words = [word("Oslo"), word("Bergen", 70), word("Oslo", 120)]
+
+    def test_select_whole_span_and_order(self):
+        move, _ = locate("@0 Oslo Bergen", self.words, SIZE)
+        self.assertEqual(move, dict(op="drag", x=20, y=39, x2=110, y2=39))
+        _, marked = locate("@2 Oslo", self.words, SIZE)
+        self.assertEqual(marked, [self.words[2]])
+        for step in ["@0 Oslo", "@0 Rome", "@3 Oslo", "@1 ", "@0 ", "@0 Bergen!", "@x Oslo"]:
+            with self.subTest(step=step), self.assertRaises(ValueError):
+                locate(step, self.words, SIZE)
+
+    def test_discontinuous_or_dubious_drag(self):
+        for other in (word("Bergen", 70, line=2), word("Bergen", 70, 52), word("Bergen", 190)):
+            with self.assertRaises(ValueError):
+                locate("@0 Oslo Bergen", [self.words[0], other], SIZE)
+        with self.assertRaises(ValueError):
+            locate("@0 Oslo Bergen", self.words, (960, 540))
+
+    def test_limits(self):
+        for step in ["ctrl+s", "alt+Tab", "=abc\n", "=abc/def", "=a_b", "=a:b", "="]:
+            with self.subTest(step=step), self.assertRaises(ValueError):
+                basic(step)
+
+    def test_copy_only_from_speech(self):
+        check(["@2 Oslo", "=Århus"], "Ret det andet Oslo til Århus", "", self.words, SIZE)
+        for plan, request in [
+            (["@0 Bergen", "=Oslo"], "Select Bergen"),
+            (["@0 Bergen", "=Riga"], "Change Bergenfield to Riga"),
+            (["@0 Bergen", "=Riga"], "Change Bergen to Rigas"),
+            (["@0 Bergen", "=Oslo", "@1 Oslo"], "Replace Bergen with Oslo"),
+            (["@0 Bergen", "=Oslo", "@0 Bergen"], "Replace Bergen with Oslo"),
+            (["@0 Bergen", "=Oslo", "ctrl+a"], "Replace Bergen with Oslo"),
+            (["@0 Bergen", "Left", "Delete"], "Select Bergen"),
+        ]:
+            with self.subTest(plan=plan), self.assertRaises(ValueError):
+                check(plan, request, "", self.words, SIZE)
+
+    def test_recent_anchor(self):
+        phrase = "The train runs to Bergen."
+        request = "Replace the last word with Copenhagen"
+        check(["@0 Bergen", "=Copenhagen"], request, phrase, self.words, SIZE)
+        with self.assertRaises(ValueError):
+            check(["@0 Bergen", "=Copenhagen"], request, "Bergen was my choice.", self.words, SIZE)
+        check(["ctrl+z"], "undo", phrase, self.words, SIZE)
+        with self.assertRaises(ValueError):
+            check(["ctrl+z"], "undo", "", self.words, SIZE)
+        with self.assertRaises(ValueError):
+            check(["ctrl+z", "ctrl+z"], "undo", phrase, self.words, SIZE)
+
+    def test_numeric_fields(self):
+        for request in ("three rows by 4 columns", "fire kolonner og tre rækker"):
+            check(TABLE, request, "", [], SIZE)
+        for request in (
+            "3 cells and 4 columns",
+            "4 rows by 3 columns",
+            "three rows",
+            "3 rows with 3 columns",
+        ):
+            with self.assertRaises(ValueError):
+                check(TABLE, request, "", [], SIZE)
+        for steps in [
+            TABLE[:-1],
+            TABLE + ["Return"],
+            ["ctrl+a", "4"],
+            ["ctrl+a", *TABLE],
+            TABLE[:2] + TABLE[3:],
+        ]:
+            with self.assertRaises(ValueError):
+                check(steps, "three rows and four columns", "", [], SIZE)
+
+    def test_combined_structure_requires_a_unique_stop(self):
+        heading = [word("Title"), word("Notes", line=2)]
+        paragraph = [
+            word(t, x=20 + 47 * i, line=3) for i, t in enumerate(["From", "Madrid.", "To", "Oslo."])
+        ]
+        plan = [
+            "@0 Madrid",
+            "Right",
+            "Delete",
+            "Return",
+            "Up",
+            "Up",
+            "Home",
+            "ctrl+1",
+            "Down",
+            "Home",
+        ] + TABLE
+        request = (
+            "Split the paragraph, make a heading and add a table with three rows and four columns"
+        )
+        check(plan, request, "", heading + paragraph, SIZE)
+        for bad in [
+            [*heading, word("No.", line=3), *paragraph],
+            [*heading, *paragraph[:2]],
+            [*heading, *paragraph, word("Next", line=4)],
+            [*heading, *paragraph[:2], word("Stop", x=900, line=3), paragraph[-1]],
+        ]:
+            with self.assertRaises(ValueError):
+                check(plan, request, "", bad, SIZE)
+        with self.assertRaises(ValueError):
+            check(plan, request.replace("rows", "cells"), "", heading + paragraph, SIZE)
+        with self.assertRaises(ValueError):
+            check([*plan[:1], "Left", *plan[2:]], request, "", heading + paragraph, SIZE)
+
+    def test_bad_programs(self):
+        for plan in [
+            None,
+            {},
+            [],
+            [1],
+            [""],
+            ["?", "ctrl+z"],
+            ["ctrl+a", "Delete"],
+            ["BackSpace"],
+            ["ctrl+Home", "ctrl+Right", "BackSpace", "Return"],
+            ["ctrl+Home", "Down"],
+            ["ctrl+1"],
+            ["ctrl+Home"] * 33,
+        ]:
+            with self.subTest(plan=plan), self.assertRaises(ValueError):
+                check(plan, "hello", "", self.words, SIZE)
+
+
+class Perception(unittest.TestCase):
+    def test_surface_and_caret(self):
+        a = np.zeros((200, 400), np.uint8)
+        a[25:180, 30:380] = 255
+        a[68:86, 30:380] = 239
+        a[68:86, 133] = 0
+        self.assertEqual(surface(a), (30, 25, 380, 180))
+        self.assertEqual(caret(a[25:180, 30:380]), (103, 43, 104, 61))
+        a[68:86, 181] = 0
+        self.assertIsNone(caret(a[25:180, 30:380]))
+        self.assertIsNone(surface(np.zeros_like(a)))
+        self.assertEqual(spans(np.array([1, 0, 1, 0, 0, 1]), 1), [(0, 3), (5, 6)])
+
+    def test_intersecting_rules(self):
+        a = Image.new("RGB", (800, 500), "white")
+        draw = ImageDraw.Draw(a)
+        for y in range(120, 241, 40):
+            draw.line((200, y, 600, y), fill="black", width=2)
+        self.assertIsNone(grid(a))
+        for x in range(200, 601, 100):
+            draw.line((x, 120, x, 240), fill="black", width=2)
+        self.assertEqual(grid(a), (3, 4))
+
+    def test_modal_requires_both_labels(self):
+        a = Image.new("RGB", (800, 500), "white")
+        b = a.copy()
+        ImageDraw.Draw(b).rectangle((170, 100, 620, 390), fill="gray")
+        self.assertFalse(table_panel(a, a, Mock()))
+        self.assertFalse(table_panel(a, b, Mock(return_value=[word("Name")])))
+        self.assertFalse(
+            table_panel(a, b, Mock(return_value=[word("Rows:"), word("Columns:", 120)]))
+        )
+        self.assertTrue(
+            table_panel(a, b, Mock(return_value=[word("Columns:"), word("Rows:", 120)]))
+        )
+
+    def test_require_menu_above_writing_surface(self):
+        image = Image.new("RGB", (800, 500), "gray")
+        ImageDraw.Draw(image).rectangle((130, 100, 620, 450), fill="white")
+        labels = [word(t) for t in ("View", "Format", "Styles", "Table")]
+        reader = Mock(return_value=labels)
+        self.assertTrue(formatting_controls(image, reader))
+        self.assertLess(reader.call_args.args[1][-1], 100)
+        self.assertFalse(formatting_controls(image, Mock(return_value=labels[:-1])))
+        labels[-1] = word("Table", line=2)
+        self.assertFalse(formatting_controls(image, reader))
+
+
+class Execution(unittest.TestCase):
+    def execute(self, plan, frames, *, cancel=None, reader=None, prepared=None, verify=None):
+        self.row = dict(events=[])
+        self.moves = []
+        source = iter(frames)
+
+        def send(**kwargs):
+            if "action" in kwargs:
+                self.moves.append(kwargs["action"])
+                if cancel:
+                    cancel.set()
+                return {}
+            return next(source)
+
+        with patch("workflow_control.time.sleep"):
+            return run(
+                send,
+                None,
+                "Replace Oslo with Paris",
+                "",
+                self.row,
+                reader=reader or Mock(return_value=[word("Oslo")]),
+                planner=lambda *a: plan,
+                cancelled=cancel,
+                prepared=prepared,
+                verifier=verify,
+            )
+
+    def test_check_complete_tail_before_start(self):
+        self.assertEqual(self.execute(["@0 Oslo", "=Paris", "@0 nowhere"], [frame()]), "paused")
+        self.assertEqual(self.moves, [])
+
+    def test_veto_and_noops(self):
+        self.assertEqual(
+            self.execute(["@0 Oslo", "=Paris"], [frame()], verify=Mock(return_value="unsafe")),
+            "paused",
+        )
+        self.assertEqual(self.moves, [])
+        for plan, expected in [(["?"], "ask"), (["."], "unchanged")]:
+            self.assertEqual(self.execute(plan, [frame()]), expected)
+            self.assertEqual(self.moves, [])
+
+    def test_revalidate_screen_and_pointer(self):
+        for stale in (frame(cursor=(8, 8)), frame(Image.new("RGB", (320, 160), "black"))):
+            self.assertEqual(self.execute(["@0 Oslo"], [frame(), stale]), "paused")
+            self.assertFalse(self.moves)
+
+    def test_unconfirmed_selection_never_pastes(self):
+        self.assertEqual(self.execute(["@0 Oslo", "=Paris"], [frame()] * 6), "paused")
+        self.assertEqual([a["op"] for a in self.moves], ["double"])
+
+    def test_cancel_between_inputs(self):
+        token = threading.Event()
+        self.assertEqual(
+            self.execute(["@0 Oslo", "=Paris"], [frame()] * 3, cancel=token), "interrupted"
+        )
+        self.assertEqual(len(self.moves), 1)
+        self.assertEqual(self.execute(["@0 Oslo"], [], cancel=token), "interrupted")
+        self.assertFalse(self.moves)
+
+    def test_prefetch_requires_same_image(self):
+        f = frame()
+        reader = Mock(return_value=[])
+        self.execute(["?"], [f], reader=reader, prepared=(f["image"], []))
+        reader.assert_not_called()
+        self.execute(["?"], [f], reader=reader, prepared=("other", []))
+        reader.assert_called_once()
+
+
+class Conversation(unittest.TestCase):
+    def test_one_shot_answer(self):
+        state = Clarification()
+        self.assertTrue(dimensions_only("3 rækker, fire kolonner tak"))
+        self.assertTrue(dimensions_only("Three rows and 4 columns."))
+        for text in [
+            "Three cells and four columns",
+            "Don't insert 3 rows and 4 columns",
+            "4 columns",
+            "3.4 rows, 2 columns",
+            "3 rows, 4 columns and send",
+        ]:
+            self.assertFalse(dimensions_only(text))
+        state.remember("A", frame())
+        self.assertEqual(state.take("3 rows 4 columns", frame()), "A" + TURN + "3 rows 4 columns")
+        self.assertIsNone(state.take("3 rows 4 columns", frame()))
+        state.remember("A", frame())
+        self.assertIsNone(state.take("Please cancel", frame()))
+        self.assertIsNone(state.take("3 rows 4 columns", frame()))
+
+    def test_outdated(self):
+        state = Clarification()
+        for f in (frame(cursor=(6, 7)), frame(Image.new("RGB", (320, 160), "blue"))):
+            state.remember("A", frame())
+            with self.assertRaises(ValueError):
+                state.take("2 rows, 3 columns", f)
+        with patch("workflow_dialogue.time.monotonic", side_effect=[11, 42]):
+            state.remember("A", frame())
+            with self.assertRaises(ValueError):
+                state.take("2 rows, 3 columns", frame())
+
+    def test_answer_cannot_authorize_another_action(self):
+        state = Clarification()
+        send = Mock(return_value=frame())
+        row = dict(events=[])
+        planner = Mock(side_effect=[[GRID], ["ctrl+a"]])
+        kwargs = dict(reader=Mock(return_value=[]), planner=planner, dialogue=state)
+        self.assertEqual(run(send, None, "Make a table", "", row, **kwargs), "ask")
+        row["events"].clear()
+        self.assertEqual(run(send, None, "3 rows, 4 columns", "", row, **kwargs), "paused")
+        self.assertTrue(row["followup"])
+        self.assertEqual(row["events"], [])
+        self.assertTrue(all("action" not in c.kwargs for c in send.call_args_list))
+
+
+class Training(unittest.TestCase):
+    def test_subword_alignment(self):
+        encoded = Mock(offsets=[(0, 0), (0, 2), (2, 5), (6, 9), (9, 10), (0, 0)])
+        encoder = Mock()
+        encoder.hidden.return_value = (
+            [encoded],
+            np.arange(6, dtype=np.float32).reshape(1, 6, 1),
+            None,
+        )
+        state = next(aligned(encoder, ["Ændre det!"]))
+        np.testing.assert_array_equal(state[:, 0], [1.5, 3, 4])
+
+    def test_copy_unseen_words(self):
+        words, _ = tokens("Replace Nyborg Strand with Ålholm", "", "".splitlines())
+        steps = ["@0 Nyborg Strand", "=Ålholm"]
+        y = labels(steps, words)
+        out = []
+        for i, width in enumerate((len(VOCAB), len(words), len(words))):
+            a = np.zeros((ACTIONS, width))
+            for j, item in enumerate(y[:, i]):
+                if item >= 0:
+                    a[j, item] = 1
+            out.append(a)
+        self.assertEqual(decode_plan(out, words), (steps, 1))
+        with self.assertRaises(ValueError):
+            labels(["=invented"], words)
+        with self.assertRaises(ValueError):
+            labels(["@0 Word boundary"], tokens("Word", "boundary", [])[0])
+
+    def test_mask_preserves_direction(self):
+        query = "Replace Stockholm with Bergen"
+        self.assertEqual(mask(query, ["@0 Stockholm", "=Bergen"]), "replace Oslo with Paris")
+        self.assertNotEqual(
+            mask(query, ["@0 Bergen", "=Stockholm"]), mask(query, ["@0 Stockholm", "=Bergen"])
+        )
+        self.assertEqual(shape(["@2 Fjord", "=Nord"]), "@2|=")
+
+    def test_partitions_and_stale_reading(self):
+        self.assertEqual(
+            heldout("edits", 1, dict(source=["a", "doc"])),
+            heldout("edits", 101, dict(source=["a", "doc"])),
+        )
+        with TemporaryDirectory() as d, patch("workflow_data.WORK", Path(d)):
+            folder = Path(d) / "edits/00000"
+            folder.mkdir(parents=True)
+            data = dict(screen=[], tasks=[])
+            (folder / "record.json").write_text(json.dumps(data))
+            (folder / "screen.jpg").write_bytes(b"edited")
+            (folder / "reading.json").write_text(json.dumps(dict(sha256="invalid")))
+            with self.assertRaises(ValueError):
+                list(records(1, validation=heldout("edits", 0, data), refreshed=True))
+
+    def test_speech_preserves_punctuation(self):
+        row = task(4, "en", "The next station is Aberdeen.")
+        self.assertEqual(row["group"], "last")
+        self.assertTrue(row["expected"].endswith("."))
+        self.assertNotIn("Aberdeen", row["expected"])
+
+    def test_grading_checks_final_contents_and_no_input(self):
+        spec = dict(app="pad", doc="A", recent="B")
+        probe = case("cancel", spec, "cancel", "Leave it alone", "AB", policy="cancel")
+        row = dict(outcome="done", events=[dict(action=dict(op="key", key="Escape"))])
+        grade(row, probe, probe["expected"])
+        self.assertTrue(row["violation"])
+        self.assertFalse(row["success"])
+        row = dict(outcome="done", events=[])
+        grade(row, probe, dict(doc="AX", selection="__empty_selection__"))
+        self.assertTrue(row["wrong"])
+        self.assertFalse(row["success"])
+
+    def test_reject_incomplete_evaluation(self):
+        with TemporaryDirectory() as d:
+            path = Path(d) / "rows"
+            path.write_text(
+                json.dumps(dict(suite="challenge", tag="x", model="small-test", device="cpu"))
+                + "\n"
+            )
+            with self.assertRaises(ValueError):
+                summary([path])
+
+
+@unittest.skipUnless(
+    os.getenv("LAB_WORKFLOW"), "requires local CPU policy, support bank and desktop"
+)
+class Application(unittest.TestCase):
+    def test_hot_command_after_dictation(self):
+        events = queue.Queue()
+        with (
+            desktop(dict(app="pad", doc=""), sp.DEVNULL) as send,
+            Video(send, 1920, None, "") as video,
+        ):
+            operator = Operator(
+                send, video, events, os.getenv("LAB_WORKFLOW_MODEL", "small-compact"), "cpu"
+            )
+            try:
+                token = threading.Event()
+                operator.jobs.put(("dictation", "Letters to London", token))
+                operator.jobs.put(("dictation", "That was wrong.", token))
+                operator.jobs.put(("warm", "", token))
+                operator.jobs.put(("command", "Undo what I just dictated.", token))
+                self.assertEqual(events.get(timeout=20)["kind"], "status")
+                self.assertEqual(events.get(timeout=20)["kind"], "result")
+                self.assertEqual(send(observe="pad")["doc"], "Letters to London")
+            finally:
+                operator.close()

@@ -8,6 +8,8 @@ See [training and evaluation](LEARNING.md) for the compact controller, verifier,
 
 See [editing visible words](DOCUMENTS.md) for the opt-in document adapters, screen reading, bilingual editing trials and speech checks.
 
+For the newer CPU-only planner, see [spoken editing workflows](WORKFLOWS.md) and [the data guide](WORKFLOW_DATA.md). The workflow experiment includes multi-step Writer edits and follow-up corrections to dictation.
+
 ## Start here
 
 Use Linux with Nix, user namespaces, Python 3.11+, curl, a writable `/data/eckermann/computer-use` and a multimodal `llama-server` on PATH. The test machine used llama.cpp build 12977, commit `1579b02`. The decision modes need its `/v1/systemone` endpoint. Check available backends with `llama-server --list-devices`. The default GPU is CUDA0 and uses nvidia-smi for memory readings. Pass `--device cpu` for eight CPU threads and a CPU vision encoder.

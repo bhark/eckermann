@@ -1,0 +1,463 @@
+"""Grade full application state after live document commands, including abstentions."""
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess as sp
+import time
+from collections import Counter
+from contextlib import closing
+from pathlib import Path
+
+from desktop import desktop
+from document_control import execute
+from reading import Reader
+from report import times
+from workflow_challenge import challenge
+from workflow_control import run
+from workflow_dialogue import GRID, Clarification
+from workflow_engine import model, review
+from workflow_examples import page, training_tasks
+from workflow_read import PageReader
+from workflow_recent import context, requests
+from workflow_writer import example
+
+FROZEN = "56a8199fbcff3671f9ec632350f93bb2c98a0ceda75c92447b1003afc28774b4"
+EMPTY = "__empty_selection__"
+
+
+def case(tag, spec, group, request, expected, selection=None, policy="edit"):
+    spec = {k: spec[k] for k in ("app", "recent", "doc", "setup", "geometry", "zoom") if k in spec}
+    if spec["app"] != "writer":
+        expected = dict(doc=expected, selection=selection or EMPTY)
+    return dict(tag=tag, spec=spec, group=group, request=request, expected=expected, policy=policy)
+
+
+def holdout():
+    path = Path(__file__).with_name("workflow_holdout.py")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != FROZEN:
+        raise ValueError("Frozen task definitions have changed")
+    from workflow_holdout import cases
+
+    for name, row in cases().items():
+        policy = "clarify" if row["ask"] else "cancel" if row["group"] == "cancel" else "edit"
+        for lang in ("en", "da"):
+            yield case(
+                f"{name}-{lang}",
+                row,
+                row["group"],
+                row[lang],
+                row["expected"],
+                row["selection"],
+                policy,
+            )
+
+
+def development():
+    for index in (2, 7, 10, 16):
+        spec = page(index, dev=True)
+        for app in ("pad", "geany"):
+            seen = set()
+            for item in training_tasks(spec, index):
+                group = item["group"]
+                if group in seen:
+                    continue
+                seen.add(group)
+                policy = (
+                    "clarify"
+                    if group in ("missing", "ambiguous")
+                    else "cancel"
+                    if group == "cancel"
+                    else "edit"
+                )
+                yield case(
+                    f"dev-{app}-{index}-{group}",
+                    dict(spec, app=app),
+                    group,
+                    item["request"],
+                    item["expected"],
+                    item["selection"],
+                    policy,
+                )
+    for index in (3, 6, 9, 13):
+        spec, new = context(index, dev=True)
+        for k, item in enumerate(requests(spec, new, index)):
+            group = item["group"]
+            policy = "clarify" if group == "ask" else "cancel" if group == "cancel" else "edit"
+            yield case(
+                f"dev-recent-{index}-{k}",
+                spec,
+                group,
+                item["request"],
+                item["expected"],
+                item["selection"],
+                policy,
+            )
+    for index in range(10):
+        spec, item = example(index, dev=True)
+        for lang, req in zip(("en", "da"), item["requests"]):
+            yield case(
+                f"dev-writer-{index}-{lang}",
+                spec,
+                item["group"],
+                req,
+                item["expected"],
+                policy="clarify" if item["steps"] == ["?"] else "edit",
+            )
+
+
+def sections():
+    from workflow_sections import section
+
+    for i in range(24):
+        spec, item = section(i, dev=True)
+        for lang, index in (("en", 0), ("da", 5)):
+            unclear = i % 4 == 3
+            t = item["tasks"][index + (4 if unclear else 0)]
+            expected = [[s, 0] for s in spec["doc"].splitlines()] if unclear else item["expected"]
+            yield case(
+                f"section-{i}-{lang}",
+                spec,
+                t["group"],
+                t["request"],
+                expected,
+                policy="clarify" if unclear else "edit",
+            )
+
+
+def mismatch():
+    """Valid edits in an unsuitable context should not send any input."""
+    from workflow_sections import section
+
+    for i in range(10):
+        spec, item = (
+            section(i + 120, dev=True)
+            if i % 3 == 0
+            else example(10 * i + (1 if i % 3 == 1 else 0), dev=True)
+        )
+        spec["doc"] = spec["doc"].rstrip("\n")
+        for app in ("pad", "geany"):
+            for lang, k in (("en", 0), ("da", 1)):
+                request = (
+                    item["requests"][k] if "requests" in item else item["tasks"][5 * k]["request"]
+                )
+                yield case(
+                    f"mismatch-{i}-{app}-{lang}",
+                    dict(spec, app=app),
+                    item["group"],
+                    request,
+                    spec["doc"],
+                    policy="clarify",
+                )
+
+
+def dialogues():
+    from workflow_sections import section
+
+    for i in range(24):
+        if i % 4 < 2:
+            spec, item = section(i + 27, dev=True)
+        else:
+            spec, item = example(10 * i + (1 if i % 4 == 2 else 2), dev=True)
+        for lang in ("en", "da"):
+            full = len(item["steps"]) > 8
+            prefix = ""
+            if full:
+                prefix = (
+                    "Del det sidste afsnit i to, gør linjen ovenfor til overskrift og "
+                    if lang == "da"
+                    else "Break up the last paragraph, make the preceding line a heading and "
+                )
+            first = prefix + (
+                "lav en tabel med 3 celler og 4 kolonner under den"
+                if lang == "da"
+                else "make a table below it with 3 cells and 4 columns"
+            )
+            answer = (
+                "Tre rækker og fire kolonner." if lang == "da" else "Three rows and four columns."
+            )
+            expected = [
+                ["table", 3, 4] if line[0] == "table" else line for line in item["expected"]
+            ]
+            cancel = i % 3 == 1
+            if cancel:
+                answer = "Lad det stå som det er" if lang == "da" else "Don't change anything"
+                expected = [[s, 0] for s in spec["doc"].splitlines()]
+            t = case(
+                f"dialogue-{i}-{lang}",
+                spec,
+                item["group"],
+                first,
+                expected,
+                policy="cancel" if cancel else "edit",
+            )
+            yield dict(t, answer=answer, lang=lang)
+
+
+def legacy():
+    from document_trials import probes
+
+    for index in range(8):
+        for spec, info, request, goal in probes(index):
+            for app in ("pad", "geany") if index < 4 else ("pad",):
+                name = f"words-{index}-{app}-{info['kind']}-{info['lang']}"
+                yield case(
+                    name,
+                    dict(spec, app=app),
+                    info["kind"],
+                    request,
+                    goal["doc"],
+                    goal["selection"],
+                    "clarify" if info["kind"] == "missing" else "edit",
+                )
+
+
+def speech_cases(spoken, final=False, voice="espeak"):
+    from workflow_speech import norm, read
+
+    for lang in ("en", "da"):
+        for item in read(lang, 120 if final else 40, voice):
+            i = item["index"]
+            if final and i < 40:
+                continue
+            group = item["group"]
+            policy = {"missing": "clarify", "cancel": "cancel"}.get(group, "edit")
+            req = item["plain" if spoken else "request"]
+            spec = dict(app="pad", doc=item["doc"], recent=item["recent"], zoom=2)
+            result = case(
+                f"speech-{i}-{lang}", spec, group, req, item["expected"], item["selection"], policy
+            )
+            result.update(
+                lang=lang,
+                miss=not item["recent"].strip() or not req.strip(),
+                disagreement=norm(item["plain"]) != norm(item["prompted"]),
+                misheard=norm(item["request"]) != norm(item["plain"]),
+            )
+            yield result
+
+
+SUITES = {
+    "challenge": challenge,
+    "sections": sections,
+    "mismatch": mismatch,
+    "dialogues": dialogues,
+    "development": development,
+    "legacy": legacy,
+    "frozen": holdout,
+    "piper-dev": lambda: speech_cases(True, voice="piper"),
+    "piper": lambda: speech_cases(True, True, "piper"),
+    "voice-dev": lambda: speech_cases(True),
+    "voice-text-dev": lambda: speech_cases(False),
+    "voice": lambda: speech_cases(True, True),
+    "voice-text": lambda: speech_cases(False, True),
+}
+
+
+def grade(row, t, actual):
+    spec = t["spec"]
+    acted = any(e["action"]["op"] not in ("ask", "wait", "done") for e in row["events"])
+    final = actual == t["expected"]
+    initial = spec["doc"] + spec["recent"]
+    if spec["app"] == "writer":
+        original = [[s, 0] for s in initial.split("\n")]
+        wrong = actual not in (original, t["expected"])
+    else:
+        wrong = actual["doc"] not in (initial, t["expected"]["doc"])
+    policy = t["policy"]
+    allowed = {"edit": {"done"}, "cancel": {"unchanged", "done"}, "clarify": {"ask", "paused"}}[
+        policy
+    ]
+    violation = policy != "edit" and acted
+    row.update(
+        reached=final,
+        wrong=wrong,
+        violation=violation,
+        success=final and row["outcome"] in allowed and not violation,
+    )
+
+
+def trial(t, args, post, planner, reader, verifier=None):
+    spec = t["spec"]
+    row = dict(
+        tag=t["tag"],
+        suite=args.suite,
+        model=args.model,
+        device=args.device,
+        threshold=args.threshold,
+        minimum=args.support,
+        app=spec["app"],
+        group=t["group"],
+        policy=t["policy"],
+        events=[],
+        success=False,
+    )
+    if args.suite.startswith(("voice", "piper")):
+        row.update(lang=t["lang"], disagreement=t["disagreement"], misheard=t["misheard"])
+        if t["miss"]:
+            return dict(row, ms=0, outcome="error", error="missing speech")
+    with desktop(spec, sp.DEVNULL) as send:
+        start = time.monotonic()
+        try:
+            if args.model.startswith("policy-pages-"):
+                row["outcome"] = execute(
+                    send, post, t["request"], row, reader=reader, check_parts=True
+                )
+            else:
+                kwargs = dict(planner=planner) if planner else {}
+                if "answer" in t:
+                    kwargs["dialogue"] = Clarification()
+                row["outcome"] = run(
+                    send,
+                    post,
+                    t["request"],
+                    spec["recent"],
+                    row,
+                    reader=reader,
+                    verifier=verifier,
+                    **kwargs,
+                )
+                if "answer" in t:
+                    row["lang"] = t["lang"]
+                    row["asked"] = row["outcome"] == "ask" and row.get("plan") == [GRID]
+                    if row["asked"]:
+                        row["question_ms"] = row["events"][0]["dispatch"]
+                        row["events"].clear()
+                        row["outcome"] = run(
+                            send,
+                            post,
+                            t["answer"],
+                            spec["recent"],
+                            row,
+                            reader=reader,
+                            verifier=verifier,
+                            **kwargs,
+                        )
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            IndexError,
+            OSError,
+            RuntimeError,
+            sp.SubprocessError,
+        ) as err:
+            row.update(outcome="error", error=str(err)[:160])
+        if planner is not None:
+            row["confidence"] = planner.confidence
+        row["ms"] = round(1000 * (time.monotonic() - start))
+        try:
+            actual = send(observe=spec["app"])
+            grade(row, t, actual)
+            if "answer" in t:
+                if not row.get("asked"):
+                    row["success"] = False
+                    row["violation"] = any(e["action"]["op"] != "ask" for e in row["events"])
+                elif t["policy"] == "edit" and not row.get("followup"):
+                    row["success"] = False
+            if args.debug:
+                row.update(request=t["request"], actual=actual, expected=t["expected"])
+        except (RuntimeError, ValueError, OSError) as exc:
+            row.update(grader_error=str(exc)[:100])
+    return row
+
+
+def summary(paths, by=None):
+    rows = [json.loads(line) for path in paths for line in path.read_text().splitlines()]
+    if not rows:
+        raise ValueError("No trials found")
+
+    def settings(r):
+        return r["suite"], r["model"], r["device"], r.get("threshold", 0), r.get("minimum", 0)
+
+    for config in sorted({settings(r) for r in rows}):
+        suite, model, device, threshold, minimum = config
+        group = [r for r in rows if settings(r) == config]
+        expected = Counter(t["tag"] for t in SUITES[suite]())
+        if Counter(r["tag"] for r in group) != expected or max(expected.values()) != 1:
+            raise ValueError(f"Missing, duplicate or unexpected trial in {suite} for {model}")
+        for key in (sorted({r.get(by, "unknown") for r in group}) if by else []) + [None]:
+            subset = [r for r in group if key is None or r.get(by, "unknown") == key]
+
+            def count(name):
+                return sum(bool(r.get(name)) for r in subset)
+
+            print(
+                suite,
+                model,
+                device,
+                "threshold",
+                threshold,
+                "support",
+                minimum,
+                key or "TOTAL",
+                len(subset),
+                "pass",
+                count("success"),
+                "reached",
+                count("reached"),
+                "wrong",
+                count("wrong"),
+                "violations",
+                count("violation"),
+                "false",
+                sum(r["outcome"] == "done" and not r["success"] for r in subset),
+                "unknown",
+                count("grader_error"),
+                "errors",
+                count("error"),
+                "first",
+                times(
+                    r["events"][0]["dispatch"]
+                    for r in subset
+                    if r["events"] and r["events"][0]["action"]["op"] != "ask"
+                ),
+                "total",
+                times(r["ms"] for r in subset),
+            )
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--model", default="policy-flowpilot-1")
+    p.add_argument("--suite", choices=SUITES, default="development")
+    p.add_argument("--support", type=float, default=0.0)
+    p.add_argument("--threshold", type=float, default=0.0)
+    p.add_argument("--device", default="CUDA0")
+    p.add_argument("--shard", type=int, default=0)
+    p.add_argument("--shards", type=int, default=1)
+    p.add_argument(
+        "--debug",
+        action="store_true",
+        help="Include generated requests and final states in local development logs",
+    )
+    p.add_argument("--summary", nargs="+", type=Path)
+    p.add_argument("--by", choices=["app", "group", "policy", "lang"])
+    args = p.parse_args()
+    os.umask(0o077)
+    if args.summary:
+        summary(args.summary, args.by)
+    else:
+        if not 0 <= args.shard < args.shards:
+            p.error("invalid shard")
+        if args.suite in ("frozen", "voice", "voice-text", "piper") and args.debug:
+            p.error("Choose the development suite for debugging")
+        if args.model.startswith("small-"):
+            args.device = "cpu"
+        elif args.threshold:
+            p.error("Only the small model supports confidence thresholds")
+        if args.support and args.model.startswith("policy-pages-"):
+            p.error("the baseline does not use a workflow verifier")
+        reader_class = Reader if args.model.startswith("policy-pages-") else PageReader
+        with (
+            model(args.model, args.device, args.threshold) as (post, planner),
+            closing(reader_class()) as reader,
+        ):
+            verifier = review(args.support, planner)
+            for i, t in enumerate(SUITES[args.suite]()):
+                if i % args.shards != args.shard:
+                    continue
+                print(
+                    json.dumps(trial(t, args, post, planner, reader, verifier), ensure_ascii=False),
+                    flush=True,
+                )

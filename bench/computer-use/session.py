@@ -134,13 +134,18 @@ def speech(lang, output):
         proc.stdout.close()
 
 
+def workflow(model):
+    return model.startswith(("small-", "policy-flow"))
+
+
 class Operator:
     """Serialize actions and subsequent speech without blocking the key listener."""
 
-    def __init__(self, send, video, output, model, device, memory=False):
+    def __init__(self, send, video, output, model, device, memory=False, support=0.97, lang="en"):
         self.send, self.video, self.output = send, video, output
         self.model, self.device = model, device
-        if model.startswith("policy-pages-"):
+        self.support, self.lang = support, lang
+        if workflow(model) or model.startswith("policy-pages-"):
             # This binding initializes signal handlers on first import. Load it
             # on the main thread, then create the OCR instance inside the worker.
             import_module("tesserocr")
@@ -160,7 +165,12 @@ class Operator:
         post = None
         candidate = None
         prepared = None
-        documents = self.model.startswith("policy-pages-")
+        workflows = workflow(self.model)
+        if workflows:
+            from workflow_dialogue import GRID, Clarification
+
+            dialogue = Clarification()
+        documents = workflows or self.model.startswith("policy-pages-")
         reader = None
         unavailable = None
         last_use = 0
@@ -196,6 +206,8 @@ class Operator:
                 if job is None or self.closed.is_set():
                     return
                 kind, text, token = job
+                if workflows and kind in ("reset", "uncertain", "dictation"):
+                    dialogue.clear()
                 if kind == "reset":
                     self.hints = None
                     question = recent = ""
@@ -225,10 +237,17 @@ class Operator:
                 if post is None:
                     if not unavailable or token is not unavailable[0]:
                         try:
-                            post, _, _ = stack.enter_context(
-                                server(self.model, self.device, subprocess.DEVNULL)
-                            )
-                            if documents:
+                            if workflows:
+                                from workflow_engine import engine
+
+                                post, reader = stack.enter_context(
+                                    engine(self.model, self.device, support=self.support)
+                                )
+                            else:
+                                post, _, _ = stack.enter_context(
+                                    server(self.model, self.device, subprocess.DEVNULL)
+                                )
+                            if documents and not workflows:
                                 reader = Reader()
                                 stack.callback(reader.close)
                             unavailable = None
@@ -250,7 +269,10 @@ class Operator:
                 if kind == "warm":
                     candidate = None
                     prepared = None
-                    continue
+                    if not workflows:
+                        continue
+                    # Start reading while the command is still being spoken.
+                    kind = "preview"
                 if kind == "preview":
                     frame, _ = self.video.grab()
                     try:
@@ -303,7 +325,20 @@ class Operator:
                         else None
                     )
                     candidate = None
-                    if documents:
+                    if workflows:
+                        outcome = post(
+                            call,
+                            request,
+                            recent,
+                            row,
+                            dialogue=dialogue,
+                            memory=context,
+                            cancelled=token,
+                            video=self.video,
+                            prepared=prepared,
+                        )
+                        prepared = None
+                    elif documents:
                         outcome = execute(
                             call,
                             post,
@@ -336,7 +371,19 @@ class Operator:
                         raise Interrupted()
                     if outcome == "ask":
                         message = row["events"][-1]["action"]["text"]
-                        question = request + "\n" + message + "\n"
+                        if workflows and row.get("plan") == [GRID]:
+                            if self.lang == "da":
+                                message = "Hvor mange rækker og kolonner?"
+                        elif workflows:
+                            message = (
+                                "Prøv igen med hele ændringen og målet"
+                                if self.lang == "da"
+                                else "Repeat the full change and name the target"
+                            )
+                        else:
+                            question = request + "\n" + message + "\n"
+                    elif outcome == "unchanged":
+                        message = "Ingen ændringer" if self.lang == "da" else "Left unchanged"
                     elif outcome == "paused":
                         message = "Paused · " + row.get("reason", "check the document")
                     else:
@@ -353,7 +400,13 @@ class Operator:
                     subprocess.SubprocessError,
                 ) as exc:
                     outcome, message = "error", str(exc)
-                paused = outcome != "done"
+                if workflows and (token.is_set() or outcome != "ask"):
+                    dialogue.clear()
+                if workflows and any(e["action"]["op"] != "ask" for e in row["events"]):
+                    # An interrupted edit may have changed the undo stack.
+                    recent = ""
+                    prepared = None
+                paused = outcome not in ("done", "unchanged")
                 if self.memory:
                     after = thumbnail(self.video.latest) if self.video.latest else None
                     self.memory.remember(text, row["events"], outcome, before, after)
@@ -382,7 +435,14 @@ class Window:
         self.video.enabled.clear()
         self.gesture = Gesture(args.hold_ms / 1000)
         self.operator = Operator(
-            send, video, events, args.model, args.device, getattr(args, "memory", False)
+            send,
+            video,
+            events,
+            args.model,
+            args.device,
+            getattr(args, "memory", False),
+            getattr(args, "support", 0.97),
+            getattr(args, "lang", "en"),
         )
         self.turn = 0
         self.token = threading.Event()
@@ -526,7 +586,11 @@ class Window:
         elif kind in ("dictation", "preview"):
             if kind == "preview" and self.gesture.held(time.monotonic()):
                 self.detail.set(text)
-                if text and self.operator.jobs.empty() and self.args.device != "cpu":
+                if (
+                    text
+                    and self.operator.jobs.empty()
+                    and (self.args.device != "cpu" or workflow(self.args.model))
+                ):
                     self.operator.jobs.put(("preview", text, self.token))
             elif kind == "dictation" and text:
                 if self.busy and text.lower().strip(" .!") in ("stop", "afbryd", "cancel"):
@@ -573,12 +637,26 @@ def main():
             "policy-intent-1",
             "policy-pages-2000-1",
             "policy-pages-10000-1",
+            "policy-flow-1",
+            "small-edit",
+            "small-contrast",
+            "small-context",
+            "small-compact",
+            "small-language",
             "tiny",
             "holo",
         ],
         default="policy-intent-1",
     )
     parser.add_argument("--device", default="CUDA0")
+    parser.add_argument("--editor", choices=("pad", "geany", "writer"), default="pad")
+    parser.add_argument("--sample", action="store_true", help="Start with a short sample document")
+    parser.add_argument(
+        "--support",
+        type=float,
+        default=0.97,
+        help="Minimum language support for workflow edits. Set to zero for the unverified experiment.",
+    )
     parser.add_argument(
         "--cross-check",
         action="store_true",
@@ -592,11 +670,25 @@ def main():
     args = parser.parse_args()
     if args.hold_ms < 100:
         parser.error("Use a hold threshold of at least 100 ms")
+    if not 0 <= args.support <= 1:
+        parser.error("Choose a support threshold between 0 and 1")
+    if args.model.startswith("small-"):
+        args.device = "cpu"
+    doc = ""
+    if args.sample:
+        from workflow_engine import sample
+
+        doc = sample(args.editor, args.lang)
     root = tk.Tk()
     events = queue.Queue()
     with (
-        desktop(dict(app="pad", doc=""), subprocess.DEVNULL) as send,
-        Video(send, 1920 if args.model.startswith("policy-pages-") else 960, None, "") as video,
+        desktop(dict(app=args.editor, doc=doc), subprocess.DEVNULL) as send,
+        Video(
+            send,
+            1920 if workflow(args.model) or args.model.startswith("policy-pages-") else 960,
+            None,
+            "",
+        ) as video,
         speech(args.lang, events) as emit,
     ):
         window = Window(root, args, send, video, emit, events)
