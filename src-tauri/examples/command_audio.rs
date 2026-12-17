@@ -31,6 +31,7 @@ fn main() -> Result<(), String> {
         let preset = match model.file_name().and_then(|s| s.to_str()) {
             Some("ggml-tiny-q8_0.bin") => DtwModelPreset::Tiny,
             Some("ggml-base-q8_0.bin") => DtwModelPreset::Base,
+            Some("ggml-small-q8_0.bin") => DtwModelPreset::Small,
             _ => DtwModelPreset::LargeV3Turbo,
         };
         Stt::load_cpu(model, Path::new(vad), profile, preset)?

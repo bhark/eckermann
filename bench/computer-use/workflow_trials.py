@@ -583,7 +583,7 @@ def evaluate(tasks, args, file, post, planner, reader, verifier):
             cpu="cpu" in args.audio,
             short=args.audio.endswith("-short"),
             avx2=args.audio.startswith("avx2-"),
-            size=next((k for k in ("base", "tiny") if k in args.audio.split("-")), None),
+            size=next((k for k in ("small", "base", "tiny") if k in args.audio.split("-")), None),
         ) as proc:
             # Warm the resident decoder with a development clip outside the timer.
             listen_scored(proc, AUDIO / lang / "0000.wav")
@@ -605,7 +605,14 @@ if __name__ == "__main__":
         "--audio",
         choices=tuple(
             backend + suffix
-            for backend in ("cpu", "default", "avx2-cpu", "avx2-cpu-tiny", "avx2-cpu-base")
+            for backend in (
+                "cpu",
+                "default",
+                "avx2-cpu",
+                "avx2-cpu-tiny",
+                "avx2-cpu-base",
+                "avx2-cpu-small",
+            )
             for suffix in ("", "-short")
         ),
         help="Time fresh recognition from WAV with the screen already read",

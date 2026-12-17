@@ -65,7 +65,7 @@ def recognizer(lang, *, cpu=False, short=False, avx2=False, size=None):
     models = ROOT / "models"
     name = "edda-v0.2" if lang == "da" else "large-v3-turbo"
     if size is not None:
-        if not cpu or size not in ("base", "tiny"):
+        if not cpu or size not in ("small", "base", "tiny"):
             raise ValueError("Expected a small CPU speech model")
         name = size
     cmd = [
@@ -81,7 +81,8 @@ def recognizer(lang, *, cpu=False, short=False, avx2=False, size=None):
         cmd.append("--short-context")
     with sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, text=True) as proc:
         try:
-            if json.loads(proc.stdout.readline())["kind"] != "ready":
+            ready = proc.stdout.readline()
+            if not ready or json.loads(ready)["kind"] != "ready":
                 raise RuntimeError("speech helper unavailable")
             yield proc
         finally:
