@@ -15,7 +15,7 @@ from pathlib import Path
 from document_control import execute
 from reading import Reader
 from report import times
-from workflow_challenge import challenge, corrections
+from workflow_challenge import challenge, corrections, overlap
 from workflow_control import run
 from workflow_dialogue import GRID, Clarification
 from workflow_engine import editor, model, review
@@ -244,8 +244,8 @@ def speech_cases(spoken, final=False, voice="espeak"):
                 intended=item["request"],
                 prompted=item["prompted"],
                 miss=not item["recent"].strip() or not req.strip(),
-                disagreement=norm(item["plain"]) != norm(item["prompted"]),
-                misheard=norm(item["request"]) != norm(item["plain"]),
+                disagreement=spoken and norm(item["plain"]) != norm(item["prompted"]),
+                misheard=norm(item["request"]) != norm(req),
             )
             yield result
 
@@ -254,6 +254,7 @@ SUITES = {
     "boundaries": boundaries,
     "challenge": challenge,
     "corrections": corrections,
+    "overlap": overlap,
     "sections": sections,
     "mismatch": mismatch,
     "dialogues": dialogues,
@@ -336,7 +337,9 @@ def trial(t, args, post, planner, reader, verifier=None, audio=None):
             )
             row.update(speech_floor=args.speech_floor, score=minimum_score(data))
         if args.suite.startswith(("voice", "piper")):
-            row.update(lang=t["lang"], disagreement=t["disagreement"], misheard=t["misheard"])
+            row["lang"] = t["lang"]
+            if not args.suite.startswith("voice-text"):
+                row.update(disagreement=t["disagreement"], misheard=t["misheard"])
             if t["miss"]:
                 return dict(
                     row, ms=row.get("recognition_ms", 0), outcome="error", error="missing speech"
@@ -441,6 +444,20 @@ def summary(paths, by=None):
             def count(name):
                 return sum(bool(r.get(name)) for r in subset)
 
+            edits = [r for r in subset if r["policy"] == "edit"]
+            completed = [r for r in edits if r["success"]]
+            speech = []
+            if suite in ("piper", "piper-dev", "voice", "voice-dev"):
+                speech = [
+                    "misheard",
+                    count("misheard"),
+                    "case-only",
+                    count("case_only")
+                    if all("case_only" in r for r in subset if r.get("wrong"))
+                    else "-",
+                    "recognition",
+                    times(r["recognition_ms"] for r in subset if "recognition_ms" in r),
+                ]
             print(
                 suite,
                 model,
@@ -456,6 +473,8 @@ def summary(paths, by=None):
                 len(subset),
                 "pass",
                 count("success"),
+                "edits",
+                f"{len(completed)}/{len(edits)}",
                 "reached",
                 count("reached"),
                 "wrong",
@@ -476,8 +495,9 @@ def summary(paths, by=None):
                 ),
                 "total",
                 times(r["ms"] for r in subset),
-                "recognition",
-                times(r["recognition_ms"] for r in subset if "recognition_ms" in r),
+                "successful-edit",
+                times(r["ms"] for r in completed),
+                *speech,
             )
 
 

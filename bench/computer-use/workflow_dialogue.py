@@ -1,6 +1,5 @@
 """One short-lived clarification, bound to the same display and the same speaker turn."""
 
-import hashlib
 import re
 import time
 
@@ -26,8 +25,31 @@ def dimensions_only(text):
     )
 
 
-def fingerprint(frame):
-    return hashlib.sha256(frame["image"].encode()).digest(), frame.get("cursor")
+def same_screen(before, frame, image=None):
+    """Require the same pixels and pointer, tolerating one solid blinking caret."""
+    if before.get("cursor") != frame.get("cursor"):
+        return False
+    if before["image"] == frame["image"]:
+        return True
+    from PIL import ImageChops
+
+    from reading import decode
+
+    old = decode(before)
+    if image is None:
+        image = decode(frame)
+    if old.size != image.size:
+        return False
+    delta = ImageChops.difference(old, image).convert("L").point(lambda x: 255 if x > 42 else 0)
+    box = delta.getbbox()
+    if not box:
+        return False
+    x, y, right, bottom = box
+    return (
+        right - x <= 2
+        and 10 <= bottom - y <= 44
+        and delta.histogram()[255] == (right - x) * (bottom - y)
+    )
 
 
 class Clarification:
@@ -38,13 +60,13 @@ class Clarification:
         self.previous = None
 
     def remember(self, request, frame):
-        self.previous = time.monotonic(), fingerprint(frame), request
+        self.previous = time.monotonic(), frame, request
 
     def take(self, answer, frame):
         previous, self.previous = self.previous, None
         if not previous or not dimensions_only(answer):
             return None
-        timestamp, signature, request = previous
-        if time.monotonic() - timestamp > 30 or signature != fingerprint(frame):
+        timestamp, screen, request = previous
+        if time.monotonic() - timestamp > 30 or not same_screen(screen, frame):
             raise ValueError("the screen changed or the question expired, repeat the whole command")
         return request + TURN + answer

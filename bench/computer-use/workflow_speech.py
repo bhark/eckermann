@@ -229,10 +229,8 @@ def collect(lang, count):
                 print(lang, i + 1, flush=True)
 
 
-def resynthesize(lang, count):
-    # Keep dictation, intent and requested literal fixed. Change only the command voice.
-    folder = AUDIO / ("piper-" + lang)
-    folder.mkdir(parents=True, exist_ok=True)
+def synthesize(command, text, lang, length):
+    """Render a single command using the same voice, format and padding as the trials."""
     model = (
         "da/da_DK/talesyntese/medium/da_DK-talesyntese-medium.onnx"
         if lang == "da"
@@ -241,6 +239,47 @@ def resynthesize(lang, count):
     path = ROOT / "models/voices" / model
     if not path.exists():
         raise FileNotFoundError("Run python3 fetch.py voices before synthesizing commands")
+    with TemporaryDirectory(dir=command.parent) as temp:
+        wav = Path(temp) / "answer.wav"
+        sp.run(
+            [
+                "piper",
+                "-m",
+                path,
+                "-f",
+                wav,
+                "--length-scale",
+                str(length),
+            ],
+            input=text,
+            text=True,
+            check=True,
+        )
+        ready = Path(temp) / "command.wav"
+        sp.run(
+            [
+                "sox",
+                wav,
+                "-r",
+                "16000",
+                "-b",
+                "16",
+                "-c",
+                "1",
+                ready,
+                "pad",
+                "0.20",
+                "0.36",
+            ],
+            check=True,
+        )
+        ready.replace(command)
+
+
+def resynthesize(lang, count):
+    # Keep dictation, intent and requested literal fixed. Change only the command voice.
+    folder = AUDIO / ("piper-" + lang)
+    folder.mkdir(parents=True, exist_ok=True)
     with recognizer(lang) as proc:
         for i, row in enumerate(read(lang, count)):
             dest = folder / f"{i:04}.json"
@@ -248,41 +287,7 @@ def resynthesize(lang, count):
                 continue
             command = dest.with_suffix(".wav")
             if not command.exists():
-                with TemporaryDirectory(dir=folder) as temp:
-                    wav = Path(temp) / "answer.wav"
-                    sp.run(
-                        [
-                            "piper",
-                            "-m",
-                            path,
-                            "-f",
-                            wav,
-                            "--length-scale",
-                            str((0.92, 1.0, 1.08)[i % 3]),
-                        ],
-                        input=row["request"],
-                        text=True,
-                        check=True,
-                    )
-                    ready = Path(temp) / "command.wav"
-                    sp.run(
-                        [
-                            "sox",
-                            wav,
-                            "-r",
-                            "16000",
-                            "-b",
-                            "16",
-                            "-c",
-                            "1",
-                            ready,
-                            "pad",
-                            "0.20",
-                            "0.36",
-                        ],
-                        check=True,
-                    )
-                    ready.replace(command)
+                synthesize(command, row["request"], lang, (0.92, 1.0, 1.08)[i % 3])
             first, plain = listen(proc, command)
             prompt = PROMPT if lang == "da" else "Select, replace, undo, remove or add a period."
             second, extra = listen(proc, command, prompt)

@@ -34,10 +34,11 @@ from workflow_control import (
 )
 from workflow_data import heldout, records
 from workflow_dialogue import GRID, TURN, Clarification, dimensions_only
+from workflow_exchange import grade as grade_exchange
 from workflow_features import aligned
 from workflow_policy import basic, locate
 from workflow_read import caret, reread, spans, surface
-from workflow_small import ACTIONS, VOCAB, labels, tokens
+from workflow_small import ACTIONS, VOCAB, labels, roles, tokens
 from workflow_small import decode as decode_plan
 from workflow_speech import task
 from workflow_trials import case, dialogues, grade, output, summary, trial
@@ -454,6 +455,45 @@ class Conversation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 state.take("2 rows, 3 columns", frame())
 
+    def test_followup_tolerates_only_a_single_blink(self):
+        state = Clarification()
+        blink = Image.new("RGB", (320, 160), "white")
+        ImageDraw.Draw(blink).rectangle((14, 15, 15, 31), fill="black")
+        answer = "2 rows 3 columns"
+        state.remember("A", frame())
+        self.assertEqual(state.take(answer, frame(blink)), "A" + TURN + answer)
+        state.remember("A", frame())
+        ImageDraw.Draw(blink).point((14, 21), fill="white")
+        with self.assertRaises(ValueError):
+            state.take(answer, frame(blink))
+
+    def test_exchange_requires_a_question_and_no_input_before_the_answer(self):
+        messages = ["How many rows and columns?", "Left unchanged"]
+        initial = [["A", 0]]
+        args = (initial, initial, initial)
+        self.assertTrue(grade_exchange("cancel", "en", messages, [[], []], *args))
+        for actions in [[["ctrl+a"], []], [[], ["ctrl+z"]]]:
+            self.assertFalse(grade_exchange("cancel", "en", messages, actions, *args))
+        self.assertFalse(grade_exchange("cancel", "en", messages[1:], [[]], *args))
+
+    def test_unrelated_answer_does_not_dispatch(self):
+        state = Clarification()
+        state.remember("Make a table", frame())
+        events = []
+        result = run(
+            Mock(return_value=frame()),
+            None,
+            "Select all",
+            "",
+            dict(events=events),
+            reader=Mock(return_value=[]),
+            planner=lambda *_: ["ctrl+a"],
+            dialogue=state,
+        )
+        self.assertEqual(result, "paused")
+        self.assertIsNone(state.previous)
+        self.assertFalse(events)
+
     def test_answer_cannot_authorize_another_action(self):
         state = Clarification()
         send = Mock(return_value=frame())
@@ -492,10 +532,41 @@ class Training(unittest.TestCase):
                     a[j, item] = 1
             out.append(a)
         self.assertEqual(decode_plan(out, words), (steps, 1))
+        scores = np.zeros(len(words))
+        with self.assertRaises(ValueError):
+            decode_plan([*out, scores], words)
+        scores[-1] = 0.9
+        self.assertEqual(decode_plan([*out, scores], words), (steps, 1))
+        scores[-1] = np.nan
+        with self.assertRaises(ValueError):
+            decode_plan([*out, scores], words)
         with self.assertRaises(ValueError):
             labels(["=invented"], words)
         with self.assertRaises(ValueError):
             labels(["@0 Word boundary"], tokens("Word", "boundary", [])[0])
+
+    def test_replacement_words_come_from_unambiguous_commands(self):
+        self.assertEqual(
+            roles("Ret Oslo til New York.", ["@0 Oslo", "=New York"]),
+            (False, False, False, True, True, False),
+        )
+        self.assertEqual(roles("Remove this.", ["ctrl+z"]), (False,) * 3)
+        self.assertIsNone(roles("Use Rome instead of Rome", ["@0 Rome", "=Rome"]))
+        self.assertIsNone(roles("Use Rome", ["=Paris"]))
+
+    def test_check_every_replacement_even_in_a_compound_command(self):
+        words, _ = tokens("Oslo to Rome and Århus to New York", "", [])
+        steps = ["@0 Oslo", "=Rome", "@0 Århus", "=New York"]
+        y = labels(steps, words)
+        outputs = [
+            np.eye(width)[np.maximum(0, y[:, i])]
+            for i, width in enumerate((len(VOCAB), len(words), len(words)))
+        ]
+        scores = np.ones(len(words))
+        self.assertEqual(decode_plan([*outputs, scores], words), (steps, 1))
+        scores[-1] = 0
+        with self.assertRaises(ValueError):
+            decode_plan([*outputs, scores], words)
 
     def test_mask_preserves_direction(self):
         query = "Replace Stockholm with Bergen"

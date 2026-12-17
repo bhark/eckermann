@@ -9,7 +9,7 @@ from PIL import ImageChops
 
 from document_control import changed, inspect_line, selected
 from reading import decode, lines
-from workflow_dialogue import GRID, TURN
+from workflow_dialogue import GRID, TURN, same_screen
 from workflow_policy import LIMIT, basic, clean_word, locate, propose, target
 from workflow_read import box_for, reread, secondary, spans, surface, variants
 
@@ -36,20 +36,7 @@ class Insertion:
         if self.last is None:
             return False
         when, pasted = self.last
-        if time.monotonic() - when > 60 or pasted["cursor"] != frame["cursor"]:
-            return False
-        if frame["image"] == pasted["image"]:
-            return True
-        old = decode(pasted)
-        if old.size != image.size:
-            return False
-        # A blinking caret in the guest is a single narrow vertical stroke.
-        delta = ImageChops.difference(old, image).convert("L").point(lambda x: 255 if x > 42 else 0)
-        box = delta.getbbox()
-        if not box:
-            return False
-        x, y, right, bottom = box
-        return right - x <= 2 and 10 <= bottom - y <= 44 and delta.histogram()[255] >= bottom - y
+        return time.monotonic() - when <= 60 and same_screen(pasted, frame, image)
 
 
 def validate_dialog(steps, instruction):
@@ -505,7 +492,10 @@ def run(
         row["stale_dictation"] = True
         return pause("recent dictation is no longer current, repeat the edit with a visible target")
     response = instruction
+    pending = dialogue is not None and dialogue.previous is not None
     if TURN.strip() in instruction:
+        if pending:
+            dialogue.clear()
         return pause("invalid turn separator")
     try:
         combined = dialogue.take(response, frame) if dialogue is not None else None
@@ -537,6 +527,8 @@ def run(
         words = reread(image, words, reader, keys)
     try:
         check(steps, response, recent, words, image.size)
+        if pending and not combined and steps not in (["."], ["?"]):
+            raise ValueError("answer did not give both dimensions, repeat the full request")
         if combined and "ctrl+F12" not in steps:
             raise ValueError("repeat the entire edit with both dimensions")
     except ValueError as exc:

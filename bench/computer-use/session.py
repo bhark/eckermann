@@ -603,7 +603,11 @@ class Window:
             if text and minimum_score(event) < getattr(self.args, "speech_floor", 0):
                 self.busy = False
                 self.operator.jobs.put(("uncertain", "", self.token))
-                prompt = "Gentag kommandoen" if self.args.lang == "da" else "Hold again and repeat"
+                prompt = (
+                    "Gentag hele kommandoen"
+                    if self.args.lang == "da"
+                    else "Repeat the full command"
+                )
                 self.detail.set(prompt + " · " + text)
             elif "alternative" in event and norm(text) != norm(event["alternative"]):
                 self.busy = False
@@ -672,6 +676,7 @@ def main():
             "small-edit",
             "small-contrast",
             "small-context",
+            "small-role",
             "small-repair",
             "small-compact",
             "small-language",

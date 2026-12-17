@@ -141,3 +141,24 @@ python3 fetch.py speech-small
 ```
 
 Use `--audio avx2-cpu` for the regular models, or `avx2-cpu-base` and `avx2-cpu-tiny` to compare the [quantized multilingual speech models](https://huggingface.co/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70fb988958b1) on CPU. The model card lists MIT. These comparisons change the command decoder only. The existing dictation, visible words and requested change stay fixed. Append `-short` to measure a shorter context. Use separate output files for each run. Avoid overlapping recognition benchmarks when measuring latency.
+
+## Check which words the speaker wants inserted
+
+After training `small-context` with checkpoints, run `bash learn.sh -u workflow_copy_fit.py --threads 2` inside the lab shell. This produces `small-role.onnx`, the policy used by the single-command runner. The new output reuses contextual word vectors from the unmodified request. It sees neither the screen nor the predicted actions. Along with the current word it sees two neighboring words on each side.
+
+The copy check uses the same training split, augmentation and contrast seed as the contextual policy. Training marks unique literal occurrences of replacement text, omits ambiguous and conflicting labels and removes exact training requests from validation. Punctuation counts as tokens. The existing policy is frozen. Only the 34,737 extra parameters are fitted, for six epochs on CPU. The output is a weighted classification score. A proposed replacement requires every word to come from the request and score at least 0.05. The cutoff rejects strong disagreement. The score is uncalibrated. The check cannot propose an alternative edit. The original controller and language checks still apply.
+
+## Replay a complete exchange
+
+Build the speech example and fetch the voices and speech models first. These tests use fixed synthetic readings at three length scales per language. They are separate from the FLEURS trials. The first command makes the recordings once. The second uses the current speech helper, the focused window and disposable editors. Run it for each policy in a fresh process.
+
+```sh
+nix-shell voices.nix --run 'python3 workflow_exchange.py --make'
+export W=/data/eckermann/computer-use/workflows
+for model in small-context small-role
+do
+  xvfb-run -a -s '-screen 0 1512x982x24' python3 workflow_exchange.py --model "$model" > "$W/exchange-$model.jsonl"
+done
+```
+
+The test decodes each clip before the exchange, simulates tapping and holding the session key and feeds the recognizer events to the window. It records action names, response messages, audio hashes and the outcome. It checks the saved document after each exchange. A table answer requires a preceding question with no dispatched action. Cancellation requires no input during either turn. A correction must undo exactly one paste. This test does not measure microphone capture, actual key timing or recognition latency during interaction.

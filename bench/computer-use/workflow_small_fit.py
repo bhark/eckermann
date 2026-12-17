@@ -96,12 +96,16 @@ class Policy(nn.Module):
 
 
 class Inference(nn.Module):
-    def __init__(self, policy):
+    def __init__(self, policy, copy_check=None):
         super().__init__()
         self.policy = policy
+        self.copy_check = copy_check
 
     def forward(self, features, language=None):
-        return tuple(v.softmax(-1) for v in self.policy(features, language))
+        outputs = tuple(v.softmax(-1) for v in self.policy(features, language))
+        if self.copy_check is not None:
+            return (*outputs, self.copy_check(language).squeeze(-1).sigmoid())
+        return outputs
 
 
 def dataset(args, validation, device):
@@ -220,17 +224,21 @@ def evaluate(model, data, batch):
     return sum(correct[k] / total[k] for k in total) / len(total)
 
 
-def export(model, name):
+def export(model, name, copy_check=None):
     import onnxruntime as rt
 
     path = WORK / (name + ".onnx")
     temporary = path.with_suffix(".tmp")
-    model = Inference(model.cpu().eval()).eval()
+    model = Inference(model.cpu().eval(), copy_check).eval()
     names = ["features"]
+    outputs = ["actions", "starts", "ends"]
     axes = {"features": {0: "batch", 1: "tokens"}}
     if model.policy.language is not None:
         names.append("language")
         axes["language"] = {0: "batch", 1: "request"}
+    if copy_check is not None:
+        outputs.append("replacement")
+        axes["replacement"] = axes["language"]
 
     def sample(length):
         features = torch.ones(1, length, FEATURES)
@@ -246,7 +254,7 @@ def export(model, name):
         sample(30),
         temporary,
         input_names=names,
-        output_names=["actions", "starts", "ends"],
+        output_names=outputs,
         dynamic_axes=axes,
         dynamo=False,
         opset_version=17,
@@ -258,6 +266,8 @@ def export(model, name):
         x = sample(length)
         outputs = session.run(None, {k: t.numpy() for k, t in zip(names, x)})
         for pred, actual in zip(model(*x), outputs):
+            if not np.isfinite(actual).all():
+                raise ValueError("Invalid exported predictions")
             np.testing.assert_allclose(pred.detach().numpy(), actual, rtol=1e-4, atol=2e-5)
     temporary.replace(path)
     print("exported", path, path.stat().st_size)

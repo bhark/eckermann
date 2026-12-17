@@ -81,8 +81,26 @@ def labels(steps, words):
     return result
 
 
+def roles(request, steps):
+    """Mark only unambiguous spans in the command. Do not train on conflicting labels."""
+    words = TOKENS.findall(request)
+    labels = [False] * len(words)
+    for step in steps:
+        if not step.startswith("="):
+            continue
+        value = TOKENS.findall(step[1:])
+        starts = [i for i in range(len(words)) if words[i : i + len(value)] == value]
+        if len(starts) != 1 or not value:
+            return None
+        start = starts[0]
+        labels[start : start + len(value)] = [True] * len(value)
+    return tuple(labels)
+
+
 def decode(outputs, words):
-    actions, starts, ends = (a.argmax(-1) for a in outputs)
+    if len(outputs) not in (3, 4):
+        raise ValueError("unexpected policy outputs")
+    actions, starts, ends = (a.argmax(-1) for a in outputs[:3])
     plan = []
     confidence = 1.0
     for i, action in enumerate(actions):
@@ -96,6 +114,15 @@ def decode(outputs, words):
             j, k = starts[i], ends[i]
             if j > k or k >= len(words) or words[j][0] != words[k][0]:
                 raise ValueError("invalid span")
+            if op == "=" and len(outputs) == 4:
+                # The optional fourth output sees the unmasked command only.
+                # Veto strong disagreement on any word of the requested text.
+                if (
+                    words[j][0] != 0
+                    or k >= len(outputs[3])
+                    or not np.all(outputs[3][j : k + 1] >= 0.05)
+                ):
+                    raise ValueError("unsupported replacement wording")
             confidence = min(confidence, float(outputs[1][i, j]), float(outputs[2][i, k]))
             op += ("" if op == "=" else " ") + " ".join(w for _, w in words[j : k + 1])
         plan.append(op)

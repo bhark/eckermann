@@ -285,3 +285,62 @@ def corrections():
                         doc,
                         policy="clarify",
                     )
+
+
+def overlap():
+    """Common words in a correction can occur literally in the text being corrected."""
+    from workflow_trials import case
+
+    passages = {
+        "en": [
+            ("This paragraph is not ready yet", "paragraph", "section"),
+            ("That did not work in the first draft", "draft", "version"),
+            ("We should remove the last paragraph", "last", "first"),
+            ("Please do not delete that note", "note", "message"),
+        ],
+        "da": [
+            ("Dette afsnit er ikke færdigt endnu", "afsnit", "kapitel"),
+            ("Det gik ikke som forventet", "forventet", "planlagt"),
+            ("Vi bør fjerne det sidste afsnit", "sidste", "første"),
+            ("Slet ikke den besked", "besked", "tekst"),
+        ],
+    }
+    for lang, parts in passages.items():
+        for i, (recent, old, new) in enumerate(parts):
+            doc = "Agenda"
+            recent = ("\n" if i % 2 else " ") + recent
+            commands = (
+                [
+                    "That did not work so well remove that paragraph please",
+                    "Please delete the paragraph I just dictated",
+                    "Don't remove that last paragraph",
+                    "Should we delete that paragraph",
+                    f"Replace {old} with {new}",
+                    f"Please change {old} to {new}",
+                ]
+                if lang == "en"
+                else [
+                    "Det gik ikke så godt fjern lige det afsnit tak",
+                    "Slet det afsnit jeg lige dikterede",
+                    "Du må ikke fjerne det sidste afsnit",
+                    "Skal vi slette det afsnit",
+                    f"Erstat {old} med {new}",
+                    f"Ret lige {old} til {new}",
+                ]
+            )
+            for app in ("pad", "geany"):
+                for j, text in enumerate(commands):
+                    group = ["undo", "undo", "cancel", "clarify", "replace", "replace"][j]
+                    expected = doc + recent
+                    if group == "undo":
+                        expected = doc
+                    if group == "replace":
+                        expected = doc + recent.replace(old, new)
+                    yield case(
+                        f"overlap-{lang}-{app}-{i}-{j}",
+                        dict(app=app, doc=doc, recent=recent, zoom=1 + i % 2),
+                        group,
+                        text,
+                        expected,
+                        policy=group if group in ("clarify", "cancel") else "edit",
+                    )
