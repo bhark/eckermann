@@ -27,7 +27,7 @@ def key(combo):
     run("xdotool", "key", "--delay", "18", combo)
 
 
-def clipboard(text):
+def clipboard(text, delay=0.04):
     # The X selection owner must outlive the requesting process.
     p = sp.Popen(
         ["xclip", "-selection", "clipboard", "-quiet"],
@@ -37,7 +37,7 @@ def clipboard(text):
     )
     p.stdin.write(text.encode())
     p.stdin.close()
-    time.sleep(0.04)
+    time.sleep(delay)
 
 
 def paste(text):
@@ -174,8 +174,16 @@ def start(spec):
         launch("pcmanfm", str(Path("Projects").absolute()))
         title = "Projects"
     else:
+        if spec.get("collect_words"):
+            # Keep successive demonstration clicks out of GTK's triple-click interval.
+            settings = Path(".config/gtk-3.0/settings.ini")
+            settings.parent.mkdir(exist_ok=True, parents=True)
+            settings.write_text("[Settings]\ngtk-double-click-time=100\n")
         Path("letter.txt").write_text(spec["doc"])
-        launch("mousepad", "--disable-server", "letter.txt")
+        if app == "geany":
+            launch("geany", "-i", "-s", "letter.txt")
+        else:
+            launch("mousepad", "--disable-server", "letter.txt")
         title = "letter.txt"
     for _ in range(150):
         try:
@@ -200,7 +208,7 @@ def start(spec):
                 if "Welcome" in run("xdotool", "getactivewindow", "getwindowname"):
                     key("Escape")
                     time.sleep(0.25)
-            if app in ("writer", "pad"):
+            if app in ("writer", "pad", "geany"):
                 for _ in range(spec.get("zoom", 0)):
                     key("ctrl+plus")
                 key("ctrl+End")
@@ -314,6 +322,46 @@ def observe(app):
     return dict(doc=Path("letter.txt").read_text().removesuffix("\n"), selection=selection)
 
 
+def proof(request):
+    """Verify a demonstrated double click and an optional literal insertion."""
+
+    def hit(combo):
+        run("xdotool", "key", "--delay", "4", combo)
+        time.sleep(0.015)
+
+    def insert(text):
+        clipboard(text, 0.015)
+        hit("ctrl+v")
+
+    def copy():
+        clipboard("__empty_selection__", 0.015)
+        hit("ctrl+c")
+        return sp.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=2).decode()
+
+    hit("ctrl+a")
+    insert(request["doc"])
+    click = request["click"]
+    time.sleep(0.04)
+    run(
+        "xdotool",
+        "mousemove",
+        str(click["x"]),
+        str(click["y"]),
+        "click",
+        "--repeat",
+        "2",
+        "--delay",
+        "20",
+        "1",
+    )
+    time.sleep(0.018)
+    selected = copy()
+    if request["text"]:
+        insert(request["text"])
+    hit("ctrl+a")
+    return dict(selection=selected, doc=copy())
+
+
 if __name__ == "__main__":
     if os.getenv("HOME") != "/home/lab" or not Path("/guest.py").exists():
         sys.exit("Requires the disposable guest")
@@ -324,6 +372,9 @@ if __name__ == "__main__":
             req = json.loads(line)
             if "init" in req:
                 start(req["init"])
+            elif "proof" in req:
+                print(json.dumps(proof(req["proof"])), flush=True)
+                continue
             elif "demo" in req:
                 print(json.dumps(demonstrate(req["demo"])), flush=True)
                 continue

@@ -1,6 +1,51 @@
 # Local computer control trials
 
-**Keep control in the disposable desktop.** The latest controller distinguishes more requests and handles a selection or an open dialog. It can still change the wrong text and report success. The normal application, system shortcut and host desktop remain unchanged.
+**Keep control in the disposable desktop.** The general controller distinguishes more requests and handles a selection or an open dialog. It can still change the wrong text and report success. The normal application, system shortcut and host desktop remain unchanged.
+
+## Visible word editing · 17 December 2026
+
+[Reproduce these runs](DOCUMENTS.md). The specialist is opt-in. The general controller remains the lab default. All timings below come from a shared Linux workstation. They exclude speech, loading and desktop setup unless stated. There are no Apple silicon measurements.
+
+### What the screen shows
+
+The unadapted 0.8B model read a reference number and a city on the same 24 held-out screens. With a 448 × 256 overview it got both fields right on 0/24 screens. At 1344 × 768 it got 24/24. The overview with an automatically chosen crop got 20/24. Adding OCR text to the cropped view got 18/24. Median times were 136, 194, 185 and 516 ms respectively. Independently of those answers, clicking the number located by OCR selected the intended digits on 24/24 screens. This last probe used the known number to evaluate targeting.
+
+A resident text reader took 115 ms median and 130 ms at the 90th percentile across 24 saved pages after 181 ms of setup. Separate processes took 324 and 333 ms. The two paths produced identical text on 20/24 pages and identical complete word records on 14/24.
+
+### Training and transfer
+
+The collector retained 11,493 physically verified selections and replacements across 860 generated Mousepad pages. The 0.8B pilot learned from the first 2,000. The extension used another 8,000 and introduced additional layouts and wording. Both stages included composed plans and clarification examples. The exported adapters are about 26 MB each and require the base model and vision projector.
+
+| Earlier runs before the final verification changes | Pilot passed | Expanded passed | Pilot wrong text | Expanded wrong text |
+| --- | ---: | ---: | ---: | ---: |
+| Mousepad, familiar layouts | 36/48 | 38/48 | 0 | 2 |
+| Geany, unseen editor | 35/48 | 39/48 | 0 | 2 |
+| Mousepad, four new layouts | 33/48 | 36/48 | 1 | 2 |
+
+The first two rows used a separate OCR process and preceded the independent-target check. The new layouts used resident OCR and the target check. On the first Mousepad set, the original 0.8B and 2B models with the same word actions and a larger view had previously passed 9/48 and 13/48. This comparison also changes image size and prompting.
+
+The expanded adapter tried to write several times to the same reference on two Danish Mousepad trials. On two corresponding Geany trials it omitted the first edit and declared success. Checking target independence and requiring sentence agreement blocked those four plans. With resident OCR and those checks the adapter passed 113/144. Two requests on one new page stopped after the first edit because OCR included the text cursor in the word. Waiting 820 ms still left the cursor visible. The final retry uses a closer crop ending at a tall narrow stroke.
+
+### Final document runs
+
+| Resident reader and sentence checks | Passed | Exact final state | Wrong text | False completion | Median / p90 first input | Median / p90 total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mousepad, familiar layouts | 44/48 | 44 | 0 | 0 | 372 / 809 ms | 965 / 2,138 ms |
+| Geany, unseen editor | 40/48 | 42 | 0 | 0 | 590 / 1,030 ms | 1,432 / 1,655 ms |
+| Mousepad, new layouts | 46/48 | 46 | 0 | 0 | 352 / 831 ms | 982 / 2,174 ms |
+| **Combined** | **130/144** | **132** | **0** | **0** | **460 / 820 ms** | **986 / 2,138 ms** |
+
+The 10,000-example adapter passed 66/72 English and 64/72 Danish trials. It passed all 24 selections, all 24 reference changes and all 24 requests involving an absent target. It passed 22/24 unique-word replacements, 18/24 second-occurrence replacements and 18/24 two-edit requests. The 14 failures were pauses. Two of those left the right result in Geany. The resident model server used up to 1,464 MiB of GPU memory. The timing runs shared hardware with other workloads. First input excludes trials without physical input.
+
+A 12-trial CPU check on the first Mousepad page passed 11/12, as did CUDA on that page. Median first input took 3,515 ms on eight CPU threads and 310 ms on CUDA. Median total time was 4,107 ms and 948 ms respectively. The CPU path is too slow for fluid use on this workstation. The M1 Pro still needs a native measurement.
+
+These are development results. They cover eight generated pages, four of which appeared in both editors. We used failures on these same pages to improve verification. Repeated commands, overlapping layouts and related translations limit what the counts say about new situations. The absence of observed damage here gives no assurance on arbitrary documents. The specialist has not passed the general release checks. Keep training at 10,000 until independent layouts, spoken commands and more varied multi-step tasks justify expanding the dataset.
+
+### General control and speech
+
+On the separate 40-trial general desktop holdout, the intent controller passed 7/40 alone and 1/40 with a 2B planner. False completions rose from 32 to 35. The planner produced four goals on 18 trials. Median first input rose from 189 to 482 ms and total time from 1,206 to 3,288 ms. Reported GPU memory rose from 1,462 to 4,162 MiB. The staged run had three controller errors and six failed observations. The solo run had one failed observation. All count as failures. Keep the extra planner off in the window.
+
+Danish speech tests used 40 FLEURS read-speech recordings and 20 synthetic command clips covering five distinct phrases. On read speech a short prompt changed word errors from 45 to 47 out of 711 words. On synthetic commands it reduced errors from 112 to 104 out of 156. The transcripts disagreed on 4/40 and 8/20 clips respectively. A second decode added a median 316 and 210 ms. The window's optional comparison can also use visible names, which the offline comparison did not test. These samples cannot establish accuracy on naturally spoken commands.
 
 ## Competing requests and recovery · 17 December 2026
 

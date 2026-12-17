@@ -4,6 +4,7 @@ import argparse
 import json
 import random
 import time
+from itertools import islice
 
 import torch
 from peft import LoraConfig, PeftModel, get_peft_model
@@ -34,13 +35,18 @@ def rows(count):
             )
 
 
-def batch(processor, group):
+def batch(processor, group, pages=False):
     texts = []
     images = []
     sizes = []
     for path, prompt, answer in group:
+        conversation = messages(dict(type="image"), prompt)
+        if pages:
+            from page_policy import SYSTEM
+
+            conversation[0]["content"] = SYSTEM
         prefix = processor.apply_chat_template(
-            messages(dict(type="image"), prompt),
+            conversation,
             tokenize=False,
             enable_thinking=False,
             add_generation_prompt=True,
@@ -141,7 +147,14 @@ def intention_rows(rng):
             )
 
 
-def train(count, epochs, size, mixed, intentions=False):
+def chunks(data, rng, limit=600):
+    source = iter(data)
+    while block := list(islice(source, limit)):
+        rng.shuffle(block)
+        yield from block
+
+
+def train(count, epochs, size, mixed, intentions=False, pages=False, extend=False):
     torch.manual_seed(42)
     rng = random.Random(42)
     path = ROOT / "models/controller"
@@ -153,8 +166,10 @@ def train(count, epochs, size, mixed, intentions=False):
         lora_alpha=32,
         target_modules=r".*language_model.layers.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(up_proj|down_proj|gate_proj))",
     )
-    if mixed or intentions:
-        base = "mixed" if intentions else str(count)
+    if mixed or intentions or pages:
+        base = (
+            "pages-2000" if extend else "intent" if pages else "mixed" if intentions else str(count)
+        )
         model = PeftModel.from_pretrained(model, ROOT / f"policy-{base}-1", is_trainable=True)
     else:
         model = get_peft_model(model, config)
@@ -162,10 +177,15 @@ def train(count, epochs, size, mixed, intentions=False):
     model.print_trainable_parameters()
     optimizer = torch.optim.AdamW(
         (p for p in model.parameters() if p.requires_grad),
-        lr=0.0001 if mixed or intentions else 0.0002,
+        lr=0.00004 if extend else 0.0001 if mixed or intentions or pages else 0.0002,
         fused=True,
     )
-    data = list(rows(count) if count <= 1000 else expanded_rows(count, rng))
+    if pages:
+        from page_policy import rows as page_rows
+
+        data = [] if extend else list(page_rows(count))
+    else:
+        data = list(rows(count) if count <= 1000 else expanded_rows(count, rng))
     if intentions:
         apps = list(application_rows())
         if not apps:
@@ -180,14 +200,16 @@ def train(count, epochs, size, mixed, intentions=False):
         if not apps:
             raise ValueError("Collect application demonstrations first")
         data = rng.sample(data, min(len(data), len(apps))) + apps
-    if not data:
+    if not data and not extend:
         raise ValueError("No verified examples")
-    print("steps", len(data), flush=True)
+    print("examples", count - 2000 if extend else len(data), flush=True)
     start = time.monotonic()
     for epoch in range(epochs):
         rng.shuffle(data)
-        for i in range(0, len(data), size):
-            inputs, target = batch(processor, data[i : i + size])
+        stream = chunks(page_rows(count, skip=2000, wait=True), rng) if extend else iter(data)
+        i = 0
+        while group := list(islice(stream, size)):
+            inputs, target = batch(processor, group, pages)
             optimizer.zero_grad(set_to_none=True)
             out = model(**inputs, use_cache=False, logits_to_keep=target.size(1) + 1)
             logits = out.logits[:, :-1].float()
@@ -206,7 +228,16 @@ def train(count, epochs, size, mixed, intentions=False):
                     torch.cuda.max_memory_allocated() // 2**20,
                     flush=True,
                 )
-        name = "intent" if intentions else "mixed" if mixed else str(count)
+            i += len(group)
+        name = (
+            f"pages-{count}"
+            if pages
+            else "intent"
+            if intentions
+            else "mixed"
+            if mixed
+            else str(count)
+        )
         model.save_pretrained(ROOT / f"policy-{name}-{epoch + 1}")
 
 
@@ -216,6 +247,16 @@ if __name__ == "__main__":
     p.add_argument("--epochs", type=int, default=1)
     p.add_argument("--batch", type=int, default=8)
     continuation = p.add_mutually_exclusive_group()
+    continuation.add_argument(
+        "--extend-pages",
+        action="store_true",
+        help="Continue the 2,000-edit pilot on later verified pages",
+    )
+    continuation.add_argument(
+        "--pages",
+        action="store_true",
+        help="Train word selection and editing plans on verified documents",
+    )
     continuation.add_argument(
         "--intentions",
         action="store_true",
@@ -227,4 +268,8 @@ if __name__ == "__main__":
         help="Continue a saved adapter on app demonstrations and matched editor replay",
     )
     a = p.parse_args()
-    train(a.count, a.epochs, a.batch, a.mixed, a.intentions)
+    if a.extend_pages and a.count <= 2000:
+        p.error("extending the pilot requires --count greater than 2000")
+    train(
+        a.count, a.epochs, a.batch, a.mixed, a.intentions, a.pages or a.extend_pages, a.extend_pages
+    )

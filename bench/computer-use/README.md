@@ -6,6 +6,8 @@ The experiment is independent of Eckermann's normal dictation process. It cannot
 
 See [training and evaluation](LEARNING.md) for the compact controller, verifier, new test suites and timing runs. The trained controller still frequently makes the wrong edit and reports completion.
 
+See [editing visible words](DOCUMENTS.md) for the opt-in document adapters, screen reading, bilingual editing trials and speech checks.
+
 ## Start here
 
 Use Linux with Nix, user namespaces, Python 3.11+, curl, a writable `/data/eckermann/computer-use` and a multimodal `llama-server` on PATH. The test machine used llama.cpp build 12977, commit `1579b02`. The decision modes need its `/v1/systemone` endpoint. Check available backends with `llama-server --list-devices`. The default GPU is CUDA0 and uses nvidia-smi for memory readings. Pass `--device cpu` for eight CPU threads and a CPU vision encoder.
@@ -77,6 +79,7 @@ The default screen is 1920×1080 with up to three 1280×720 observations and eig
 | Mode | Experiment |
 | --- | --- |
 | solo | A constrained vision-language planner chooses one action per observation. |
+| stages | A 2B planner splits the request once. A trained controller handles each goal using live video. |
 | tools | The planner sees prior actions as function calls. A missing or ambiguous call fails closed. |
 | judge | The planner proposes up to three actions. Liquid d1 checks each remaining proposal against a fresh frame. |
 | lead | d1 chooses among a small set of common actions, waiting, completion and returning to the general planner. |

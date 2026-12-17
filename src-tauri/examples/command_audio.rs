@@ -61,6 +61,8 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
         id: u64,
         turn: u64,
         preview: Option<Arc<AtomicBool>>,
+        context: String,
+        compare: bool,
     }
     let (jobs, readings) = mpsc::channel::<Reading>();
     let mut stale = Arc::new(AtomicBool::new(false));
@@ -78,15 +80,29 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
             id,
             turn,
             preview,
+            context,
+            compare,
         } in readings
         {
-            let words = if let Some(abort) = preview {
+            let words = if compare {
+                match stt.transcribe(&pcm, "") {
+                    Ok(first) => {
+                        let alternative = stt.transcribe(&pcm, &context).unwrap_or_default();
+                        println!(
+                            "{}",
+                            serde_json::json!({"kind":kind,"text":first,"alternative":alternative,"id":id,"turn":turn})
+                        );
+                        continue;
+                    }
+                    Err(err) => Err(err),
+                }
+            } else if let Some(abort) = preview {
                 if abort.load(Ordering::SeqCst) {
                     continue;
                 }
                 stt.preview(&pcm, "", &abort)
             } else {
-                stt.transcribe(&pcm, "")
+                stt.transcribe(&pcm, &context)
             };
             match words {
                 Ok(words) => println!(
@@ -118,12 +134,16 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
             pcm.extend(recorder.drain());
         }
         let mut flush = None;
+        let mut comparison = None;
         match signal.as_str() {
             line if !active && line.starts_with("wav\t") => {
-                let samples = wav::read_16k_mono(&line[4..])?;
+                let (path, context) = line[4..].split_once('\t').unwrap_or((&line[4..], ""));
+                let samples = wav::read_16k_mono(path)?;
                 jobs.send(Reading {
                     kind: "command",
                     pcm: samples,
+                    context: context.chars().take(240).collect(),
+                    compare: false,
                     id,
                     turn,
                     preview: None,
@@ -141,8 +161,9 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
                 held = true;
                 previewed = 0;
             }
-            "release" if held => {
+            line if held && (line == "release" || line.starts_with("release\t")) => {
                 stale.store(true, Ordering::SeqCst);
+                comparison = line.strip_prefix("release\t");
                 flush = Some("command");
                 held = false;
             }
@@ -174,6 +195,8 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
                 jobs.send(Reading {
                     kind: "preview",
                     pcm: pcm.clone(),
+                    context: String::new(),
+                    compare: false,
                     id,
                     turn,
                     preview: Some(stale.clone()),
@@ -197,6 +220,8 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
                 jobs.send(Reading {
                     kind,
                     pcm: std::mem::take(&mut pcm),
+                    context: comparison.unwrap_or_default().chars().take(240).collect(),
+                    compare: comparison.is_some(),
                     id,
                     turn,
                     preview: None,

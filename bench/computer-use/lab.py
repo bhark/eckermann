@@ -15,7 +15,7 @@ from pathlib import Path
 
 import psutil
 
-from agent import decide, plan, server, validate, visual_worker
+from agent import decide, objectives, plan, server, validate, visual_worker
 from cases import CASES, HELD
 from desktop import desktop
 from evaluation import BLIND, CONTRAST, FRESH, violations
@@ -115,6 +115,8 @@ def play(
     def elapsed():
         return round((time.monotonic() - start) * 1000)
 
+    goals = None
+    stage = 0
     previous = None
     before_action = None
     for step in range(30):
@@ -142,8 +144,17 @@ def play(
             if not video:
                 live(trace.parent, frame, instruction)
             (trace / f"{step:02}.jpg").write_bytes(base64.b64decode(frame["image"]))
+        if args.mode == "stages":
+            if goals is None:
+                goals = objectives(decider, instruction, recent, frame)
+                event["decision_ms"] = elapsed() - event["at"]
+                if trace:
+                    row["goals"] = goals
+                if cancelled is not None and cancelled.is_set():
+                    return "interrupted"
+            event["stage"] = stage
         state = {
-            "instruction": instruction,
+            "instruction": goals[stage] if goals else instruction,
             "last_dictation": recent,
             "actions": history[-8:],
             "observations": "Oldest first. Last screenshot is current.",
@@ -204,6 +215,15 @@ def play(
         if elapsed() >= 180000:
             return "timeout"
         if action["op"] == "done":
+            if goals and stage + 1 < len(goals):
+                if not any(a["op"] != "wait" for a in history):
+                    return "paused"
+                stage += 1
+                history.clear()
+                pending.clear()
+                previous = before_action = None
+                frames.clear()
+                continue
             return "done"
         if action["op"] == "ask":
             if not args.interactive:
@@ -214,7 +234,10 @@ def play(
             answer = hear(args.lang, "--mic") if args.mic else input("Reply (empty stops): ")
             if not answer.strip():
                 return "ask"
-            instruction += "\nClarification: " + answer
+            if goals:
+                goals[stage] += "\nClarification: " + answer
+            else:
+                instruction += "\nClarification: " + answer
             pending.clear()
             continue
         if (
@@ -441,6 +464,8 @@ def run(args):
 
         post = load(args.model)
         decider = load("d1") if args.mode in ("lead", "judge") else None
+        if args.mode == "stages":
+            decider = load("omni")
         if args.mode in ("verify", "guard"):
             from verify import Runtime
 
@@ -500,7 +525,17 @@ def cli():
     p.add_argument("--device", default="CUDA0")
     p.add_argument(
         "--mode",
-        choices=["verify", "guard", "solo", "judge", "lead", "pointer", "visual", "tools"],
+        choices=[
+            "stages",
+            "verify",
+            "guard",
+            "solo",
+            "judge",
+            "lead",
+            "pointer",
+            "visual",
+            "tools",
+        ],
         default="solo",
     )
     p.add_argument("--verifier", choices=["1000", "10000", "matched", "mined"])
@@ -542,9 +577,11 @@ def cli():
         p.error("guard requires the matched proposal verifier")
     if not args.verifier:
         args.verifier = "matched" if args.mode == "guard" else "1000"
+    if args.mode == "stages" and (not args.model.startswith("policy-") or not args.video):
+        p.error("stages requires a trained controller and --video")
     if args.model.startswith("policy-"):
-        if args.mode not in ("solo", "verify", "guard") or args.detail:
-            p.error("trained adapters use one full frame in solo, guard or verify mode")
+        if args.mode not in ("solo", "verify", "guard", "stages") or args.detail:
+            p.error("trained adapters use one full frame in solo, stages, guard or verify mode")
         args.frames = 1
     if args.direct_audio and (
         args.model != "omni" or not (args.wav or args.wav_dir) or args.mode != "solo"

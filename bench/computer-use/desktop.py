@@ -26,6 +26,8 @@ def desktop(spec, log=None):
         "sh",
         "env",
     ]
+    if spec["app"] == "geany":
+        tools.append("geany")
     dirs = [str(Path(shutil.which(t)).parent) for t in tools]
     path = ":".join(dict.fromkeys(d for d in dirs if d.startswith("/nix/store/")))
     passwd = os.memfd_create("lab")

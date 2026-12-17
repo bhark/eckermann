@@ -11,14 +11,18 @@ import time
 import tkinter as tk
 from collections import deque
 from contextlib import ExitStack, contextmanager
+from importlib import import_module
 from types import SimpleNamespace
 
 from PIL import Image, ImageTk
 
 from agent import plan, server, validate
 from desktop import desktop
+from document_control import execute
 from fetch import ROOT
 from lab import play
+from reading import Reader, decode
+from speech_check import PROMPT, norm
 from video import Video, difference, thumbnail
 
 
@@ -136,9 +140,14 @@ class Operator:
     def __init__(self, send, video, output, model, device, memory=False):
         self.send, self.video, self.output = send, video, output
         self.model, self.device = model, device
+        if model.startswith("policy-pages-"):
+            # This binding initializes signal handlers on first import. Load it
+            # on the main thread, then create the OCR instance inside the worker.
+            import_module("tesserocr")
         self.jobs = queue.Queue()
         self.closed = threading.Event()
         self.memory = WorkingMemory() if memory else None
+        self.hints = None
         self.thread = threading.Thread(target=self.process, daemon=True)
         self.thread.start()
 
@@ -150,6 +159,9 @@ class Operator:
         stack = ExitStack()
         post = None
         candidate = None
+        prepared = None
+        documents = self.model.startswith("policy-pages-")
+        reader = None
         unavailable = None
         last_use = 0
         args = SimpleNamespace(width=960, frames=1, mode="solo", interactive=False, detail=False)
@@ -173,7 +185,8 @@ class Operator:
             while True:
                 if post is not None and time.monotonic() - last_use >= 60:
                     stack.close()
-                    post = candidate = None
+                    post = candidate = prepared = None
+                    reader = None
                 try:
                     job = self.jobs.get(
                         timeout=max(0.01, 60 + last_use - time.monotonic()) if post else None
@@ -184,12 +197,17 @@ class Operator:
                     return
                 kind, text, token = job
                 if kind == "reset":
+                    self.hints = None
                     question = recent = ""
-                    candidate = None
+                    candidate = prepared = None
                     if self.memory:
                         self.memory.turns.clear()
                     paused = False
                     pending.clear()
+                    continue
+                if kind == "uncertain":
+                    if not token.is_set():
+                        paused = True
                     continue
                 if kind == "dictation" and token.is_set():
                     continue
@@ -210,8 +228,13 @@ class Operator:
                             post, _, _ = stack.enter_context(
                                 server(self.model, self.device, subprocess.DEVNULL)
                             )
+                            if documents:
+                                reader = Reader()
+                                stack.callback(reader.close)
                             unavailable = None
                         except (OSError, RuntimeError) as exc:
+                            stack.close()
+                            post = None
                             unavailable = (token, str(exc))
                     if unavailable:
                         if kind == "command":
@@ -226,10 +249,21 @@ class Operator:
                 context = self.memory.context() if self.memory else []
                 if kind == "warm":
                     candidate = None
+                    prepared = None
                     continue
                 if kind == "preview":
                     frame, _ = self.video.grab()
                     try:
+                        if documents:
+                            if not prepared or prepared[0] != frame["image"]:
+                                prepared = (frame["image"], reader(decode(frame)))
+                            names = [
+                                w.text
+                                for w in prepared[1]
+                                if w.text.isalpha() and w.text.istitle() and w.confidence >= 80
+                            ]
+                            self.hints = (token, " ".join(dict.fromkeys(names))[:140])
+                            continue
                         state = dict(
                             instruction=question + text,
                             last_dictation=recent,
@@ -245,7 +279,15 @@ class Operator:
                             frame.get("cursor"),
                             first,
                         )
-                    except (ValueError, RuntimeError, OSError, TypeError, KeyError, IndexError):
+                    except (
+                        ValueError,
+                        RuntimeError,
+                        OSError,
+                        TypeError,
+                        KeyError,
+                        IndexError,
+                        subprocess.SubprocessError,
+                    ):
                         candidate = None
                     continue
                 row = {"events": []}
@@ -261,30 +303,55 @@ class Operator:
                         else None
                     )
                     candidate = None
-                    outcome = play(
-                        call,
-                        args,
-                        post,
-                        None,
-                        request,
-                        recent,
-                        None,
-                        row,
-                        video=self.video,
-                        proposal=proposal,
-                        cancelled=token,
-                        memory=context,
-                    )
+                    if documents:
+                        outcome = execute(
+                            call,
+                            post,
+                            request,
+                            row,
+                            memory=context,
+                            cancelled=token,
+                            video=self.video,
+                            prepared=prepared,
+                            reader=reader,
+                            check_parts=True,
+                        )
+                        prepared = None
+                    else:
+                        outcome = play(
+                            call,
+                            args,
+                            post,
+                            None,
+                            request,
+                            recent,
+                            None,
+                            row,
+                            video=self.video,
+                            proposal=proposal,
+                            cancelled=token,
+                            memory=context,
+                        )
                     if token.is_set():
                         raise Interrupted()
                     if outcome == "ask":
                         message = row["events"][-1]["action"]["text"]
                         question = request + "\n" + message + "\n"
+                    elif outcome == "paused":
+                        message = "Paused · " + row.get("reason", "check the document")
                     else:
                         message = "Check the result" if outcome == "done" else "Paused · " + outcome
                 except Interrupted:
                     outcome, message = "interrupted", "Interrupted"
-                except (ValueError, RuntimeError, OSError, TypeError, KeyError, IndexError) as exc:
+                except (
+                    ValueError,
+                    RuntimeError,
+                    OSError,
+                    TypeError,
+                    KeyError,
+                    IndexError,
+                    subprocess.SubprocessError,
+                ) as exc:
                     outcome, message = "error", str(exc)
                 paused = outcome != "done"
                 if self.memory:
@@ -403,6 +470,16 @@ class Window:
         elif msg == "release":
             self.busy = True
             self.detail.set("Recognizing command…")
+            if getattr(self.args, "cross_check", False):
+                prompt = (
+                    PROMPT
+                    if self.args.lang == "da"
+                    else "Select, replace, undo, remove or add a period."
+                )
+                hints = self.operator.hints
+                if hints and hints[0] is self.token:
+                    prompt += " " + hints[1]
+                msg += "\t" + prompt
         else:
             self.video.enabled.clear()
             self.token.set()
@@ -437,7 +514,11 @@ class Window:
         elif kind == "command":
             if self.token.is_set():
                 return
-            if not text:
+            if "alternative" in event and norm(text) != norm(event["alternative"]):
+                self.busy = False
+                self.operator.jobs.put(("uncertain", "", self.token))
+                self.detail.set("Hold again and repeat · " + text + " / " + event["alternative"])
+            elif not text:
                 self.busy = False
                 self.detail.set("No command detected")
             else:
@@ -471,9 +552,9 @@ class Window:
         frame = self.video.latest
         if frame and self.image is not frame:
             self.image = frame
-            self.photo = ImageTk.PhotoImage(
-                Image.open(io.BytesIO(base64.b64decode(frame["image"])))
-            )
+            picture = Image.open(io.BytesIO(base64.b64decode(frame["image"])))
+            picture.thumbnail((960, 540))
+            self.photo = ImageTk.PhotoImage(picture)
             self.screen.configure(image=self.photo)
         self.root.after(25, self.refresh)
 
@@ -490,12 +571,19 @@ def main():
             "policy-10000-1",
             "policy-mixed-1",
             "policy-intent-1",
+            "policy-pages-2000-1",
+            "policy-pages-10000-1",
             "tiny",
             "holo",
         ],
         default="policy-intent-1",
     )
     parser.add_argument("--device", default="CUDA0")
+    parser.add_argument(
+        "--cross-check",
+        action="store_true",
+        help="Pause and ask for repetition when two command transcriptions disagree",
+    )
     parser.add_argument(
         "--memory",
         action="store_true",
@@ -508,7 +596,7 @@ def main():
     events = queue.Queue()
     with (
         desktop(dict(app="pad", doc=""), subprocess.DEVNULL) as send,
-        Video(send, 960, None, "") as video,
+        Video(send, 1920 if args.model.startswith("policy-pages-") else 960, None, "") as video,
         speech(args.lang, events) as emit,
     ):
         window = Window(root, args, send, video, emit, events)
