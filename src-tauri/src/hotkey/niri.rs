@@ -33,8 +33,15 @@ pub fn apply(combo: &str) -> Result<(), String> {
     let tmp = file.with_extension("kdl.tmp");
     // ponytail: toggle only; niri 26.04 cannot bind key release, so no hold-to-talk yet
     // repeat=false: a held key would otherwise toggle at the repeat rate
+    let mut extra = String::new();
+    if crate::editing::enabled() && !combo.split('+').any(|k| k.eq_ignore_ascii_case("shift")) {
+        extra = format!(
+            "    Shift+{combo} repeat=false {{ spawn {:?} \"--ptt\" \"command\"; }}\n",
+            sender().to_string_lossy()
+        );
+    }
     let body = format!(
-        "// written by Eckermann; change the key in its settings\nbinds {{\n    {combo} repeat=false {{ spawn {:?} \"--ptt\" \"toggle\"; }}\n}}\n",
+        "// written by Eckermann; change the key in its settings\nbinds {{\n    {combo} repeat=false {{ spawn {:?} \"--ptt\" \"toggle\"; }}\n{extra}}}\n",
         sender().to_string_lossy()
     );
     // unchanged: skip niri validate and the config reload a rename triggers

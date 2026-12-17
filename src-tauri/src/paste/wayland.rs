@@ -18,17 +18,13 @@ const KEY_BACKSPACE: u32 = 14;
 const CONTROL_MASK: u32 = 1 << 2;
 const KEYMAP_FORMAT_XKB_V1: u32 = 1;
 
+// Editors need a complete navigation keymap when switching between a physical
+// keyboard and the virtual keyboard during a selection.
 const KEYMAP: &str = r#"xkb_keymap {
-    xkb_keycodes "eckermann" { minimum = 8; maximum = 255; <LCTL> = 37; <V> = 55; <RTRN> = 36; <BKSP> = 22; };
+    xkb_keycodes "eckermann" { include "evdev+aliases(qwerty)" };
     xkb_types "eckermann" { include "complete" };
     xkb_compatibility "eckermann" { include "complete" };
-    xkb_symbols "eckermann" {
-        key <LCTL> { [ Control_L ] };
-        key <V> { [ v, V ] };
-        key <RTRN> { [ Return ] };
-        key <BKSP> { [ BackSpace ] };
-        modifier_map Control { <LCTL> };
-    };
+    xkb_symbols "eckermann" { include "pc+us" };
 };
 "#;
 
@@ -76,6 +72,30 @@ impl Keys {
 
     pub fn delete_word(&mut self) -> Result<(), String> {
         self.tap(KEY_BACKSPACE, CONTROL_MASK)
+    }
+
+    pub fn select_line(&mut self) -> Result<(), String> {
+        self.end()?;
+        self.tap(102, 1) // Shift+Home
+    }
+
+    pub fn end(&mut self) -> Result<(), String> {
+        self.tap(107, 0)
+    }
+
+    pub fn select_from_end(&mut self, skip: usize, count: usize) -> Result<(), String> {
+        self.end()?;
+        for _ in 0..skip {
+            self.tap(105, 0)?;
+        }
+        // Let the editor acquire the primary selection before extending it.
+        for i in 0..count {
+            self.tap(105, 1)?;
+            if i == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+        Ok(())
     }
 
     fn tap(&mut self, key: u32, modifiers: u32) -> Result<(), String> {

@@ -1,4 +1,4 @@
-//! Local control socket: compositor binds run `eckermann --ptt start|stop|toggle`,
+//! Local control socket: compositor binds run `eckermann --ptt start|stop|toggle|command`,
 //! and a second plain launch asks the running instance to show its settings.
 //! Windows has no socket; the single-instance plugin hands over the command line instead.
 
@@ -16,13 +16,15 @@ pub enum Command {
     PttStart,
     PttStop,
     PttToggle,
+    PttCommand,
     Show,
 }
 
-const NAMES: [(Command, &str); 4] = [
+const NAMES: [(Command, &str); 5] = [
     (Command::PttStart, "start"),
     (Command::PttStop, "stop"),
     (Command::PttToggle, "toggle"),
+    (Command::PttCommand, "command"),
     (Command::Show, "show"),
 ];
 
@@ -49,9 +51,9 @@ pub fn from_args(args: &[String]) -> Result<Option<Command>, String> {
             .filter(|c| *c != Command::Show)
             .map(Some)
             .ok_or_else(|| {
-                format!("unknown --ptt action {action:?}, expected start, stop or toggle")
+                format!("unknown --ptt action {action:?}, expected start, stop, toggle or command")
             }),
-        _ => Err("usage: eckermann [--ptt start|stop|toggle]".into()),
+        _ => Err("usage: eckermann [--ptt start|stop|toggle|command]".into()),
     }
 }
 

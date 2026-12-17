@@ -9,7 +9,7 @@ fn main() {
     let cmd = match ipc::from_args(&args) {
         Ok(Some(cmd)) => cmd,
         Ok(None) => {
-            eprintln!("usage: eckermann-ptt --ptt start|stop|toggle");
+            eprintln!("usage: eckermann-ptt --ptt start|stop|toggle|command");
             exit(2)
         }
         Err(e) => {

@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod commands;
+mod editing;
 mod edda;
 mod hotkey;
 pub mod ipc;
@@ -211,6 +212,7 @@ fn on_command(app: &AppHandle, cmd: Command) {
         (_, Download::Running { .. }) => pipeline.notice(text(Text::Downloading)),
         (_, Download::Failed) => pipeline.notice(text(Text::ModelsMissing)),
         (Command::PttStart, Download::Done) => pipeline.start(),
+        (Command::PttCommand, Download::Done) => pipeline.command(),
         (Command::PttToggle, Download::Done) => pipeline.toggle(),
     }
 }

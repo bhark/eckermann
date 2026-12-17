@@ -145,3 +145,67 @@ impl Paster {
         Ok(true)
     }
 }
+
+impl Paster {
+    #[cfg(target_os = "linux")]
+    pub fn command(
+        &mut self,
+        focus: &crate::editing::Focus,
+        request: &str,
+        recent: &str,
+    ) -> Result<(), String> {
+        use arboard::{ClearExtLinux, GetExtLinux, LinuxClipboardKind::Primary};
+        let Some(Keys::Wayland(keys)) = self.keys.as_mut() else {
+            return Err("Commands require a Wayland keyboard".into());
+        };
+        // Require a fresh primary selection. Never use an unrelated clipboard value.
+        let mut select = |range: Option<(usize, usize)>| -> Result<String, String> {
+            focus.check()?;
+            self.clipboard
+                .clear_with()
+                .clipboard(Primary)
+                .map_err(|e| e.to_string())?;
+            match range {
+                Some((skip, count)) => keys.select_from_end(skip, count)?,
+                None => keys.select_line()?,
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            focus.check()?;
+            let mut result = self.clipboard.get().clipboard(Primary).text();
+            if result.is_err() {
+                std::thread::sleep(Duration::from_millis(150));
+                focus.check()?;
+                result = self.clipboard.get().clipboard(Primary).text();
+            }
+            if range.is_none() || result.is_err() {
+                keys.end()?;
+            }
+            result.map_err(|_| "Could not read the selection in this app".into())
+        };
+        let line = select(None)?;
+        let recent = if line.ends_with(recent) { recent } else { "" };
+        let plan = crate::editing::Plan::request(request, recent, &line)
+            .ok_or("No clear edit on this line")?;
+        let count = plan.end - plan.start;
+        let range = Some((line.chars().count() - plan.end, count));
+        let selected = select(range)?;
+        if !selected
+            .chars()
+            .eq(line.chars().skip(plan.start).take(count))
+        {
+            keys.end()?;
+            return Err("Selection changed · command cancelled".into());
+        }
+        focus.check()?;
+        match plan.replacement.as_deref() {
+            Some("") => keys.backspace(),
+            Some(text) => self.paste(text).map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn command(&mut self, _: &crate::editing::Focus, _: &str, _: &str) -> Result<(), String> {
+        Err("Commands require Niri".into())
+    }
+}

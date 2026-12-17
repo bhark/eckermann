@@ -2,13 +2,21 @@
 
 Try an arbitrary instruction in a disposable Linux desktop. The controller gets the command, recent dictation, screenshots and a short action history. It can operate the keyboard and pointer, paste literal text, wait, ask a question or finish. There is no command dictionary or application-specific editing API. [Results and rollout decision](RESULTS.md).
 
-The experiment is independent of Eckermann's normal dictation process. It cannot be pointed at the host display. Each trial starts a fresh Xvfb screen, Openbox and an application inside Bubblewrap with private process and network namespaces, a temporary home and a private clipboard. The guest sees the read-only Nix store and the guest script. It receives input over a pipe. Application-specific setup and scoring stay on the guest side. The local inference processes and optional speech capture run outside the guest. Only use trusted weights and software. The optional localization worker imports pinned checkpoint code on the host.
+The disposable desktop experiment is independent of Eckermann's normal dictation process. It cannot be pointed at the host display. Each trial starts a fresh Xvfb screen, Openbox and an application inside Bubblewrap with private process and network namespaces, a temporary home and a private clipboard. The guest sees the read-only Nix store and the guest script. It receives input over a pipe. Application-specific setup and scoring stay on the guest side. The local inference processes and optional speech capture run outside the guest. Only use trusted weights and software. The optional localization worker imports pinned checkpoint code on the host.
 
 See [training and evaluation](LEARNING.md) for the compact controller, verifier, new test suites and timing runs. The trained controller still frequently makes the wrong edit and reports completion.
 
 See [editing visible words](DOCUMENTS.md) for the opt-in document adapters, screen reading, bilingual editing trials and speech checks.
 
 For the newer CPU-only planner, see [spoken editing workflows](WORKFLOWS.md) and [the data guide](WORKFLOW_DATA.md). The workflow experiment includes multi-step Writer edits and follow-up corrections to dictation. See [measured editing and speech results](WORKFLOW_RESULTS.md) or [try the local laptop exercises](LAPTOP.md).
+
+## Niri desktop preview
+
+The opt-in desktop build runs commands inside Eckermann. Its normal recorder, language, recognizer, paste queue and overlay serve both modes. On Niri, set `ECKERMANN_COMMAND_PLANNER` to the absolute path of `live_command.py` **only when you intend to edit real documents**. Use the Python environment from `shell.nix`, the local small-role and verifier weights, and a dictation binding without Shift. The registered command shortcut adds Shift to that binding.
+
+With F2 assigned, tap F2 to dictate. Tap Shift+F2 to switch to a command, or to start one while idle. Say “Change Oslo to Berlin” or “Select Friday” with the word on the current line. Tap Shift+F2 again to apply or F2 to cancel. A command times out after 20 seconds. To try “Undo what I just dictated”, keep the cursor at the end of a short dictation and ask within a minute.
+
+The preview uses End and Shift+Home to read the current line through the Wayland primary selection. It changes that selection and moves the caret. It needs an editor that publishes selected text. The local planner receives the command, line and matching recent dictation. It can propose one selection, one literal replacement or removal of the exact last dictation. The app checks focus and selected text before editing. The same window can contain multiple tabs or fields, so stay in the target field until the overlay clears. Use a disposable document for testing. The screenshot and multi-step controls below remain confined to the lab.
 
 ## Start here
 

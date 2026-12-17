@@ -3,6 +3,7 @@
 //! order, and one typist pastes in that order.
 
 use crate::audio::{RATE, Recorder};
+use crate::editing::{Focus, Recent};
 use crate::models;
 use crate::paste::Paster;
 use crate::punct::{Label, Punctuator};
@@ -48,7 +49,13 @@ pub enum Event {
 }
 
 enum Job {
-    Warm,
+    Warm {
+        dictating: bool,
+    },
+    Command {
+        pcm: Vec<f32>,
+        focus: Focus,
+    },
     /// `early`: words may be typed before the pause, as the audio starts where the phrase does.
     Preview {
         pcm: Vec<f32>,
@@ -63,6 +70,7 @@ enum Job {
 }
 
 struct Session {
+    command: Option<Focus>,
     started: Instant,
     pcm: Vec<f32>,
     phrases: usize,
@@ -189,6 +197,32 @@ impl Pipeline {
     }
 
     pub fn start(&self) {
+        self.record(None);
+    }
+
+    /// The command key switches directly from dictation, and finishes a command on the next press.
+    pub fn command(&self) {
+        let commanding = self
+            .live
+            .session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|s| s.command.is_some());
+        if commanding {
+            self.finish(true);
+            return;
+        }
+        let Some(focus) = Focus::current() else {
+            self.live
+                .notice("Commands need a focused window and the Niri preview");
+            return;
+        };
+        self.stop();
+        self.record(Some(focus));
+    }
+
+    fn record(&self, command: Option<Focus>) {
         let mic = self.live.settings.lock().unwrap().mic.clone();
         let mut session = self.live.session.lock().unwrap();
         if session.is_some() {
@@ -196,7 +230,9 @@ impl Pipeline {
         }
         match self.live.recorder.start(mic) {
             Ok(()) => {
+                let dictating = command.is_none();
                 *session = Some(Session {
+                    command,
                     started: Instant::now(),
                     pcm: Vec::new(),
                     phrases: 0,
@@ -205,7 +241,10 @@ impl Pipeline {
                 });
                 (self.live.on_event)(Event::Recording(true));
                 // load hides behind the speech
-                let _ = self.live.jobs.send(Job::Warm);
+                if !dictating {
+                    (self.live.on_event)(Event::Preview("Command · press again to apply".into()));
+                }
+                let _ = self.live.jobs.send(Job::Warm { dictating });
                 let _ = self.wake.send(());
             }
             Err(e) => {
@@ -216,12 +255,25 @@ impl Pipeline {
     }
 
     pub fn stop(&self) {
+        self.finish(false);
+    }
+
+    fn finish(&self, apply: bool) {
         let Some(mut session) = self.live.session.lock().unwrap().take() else {
             return;
         };
         session.pcm.extend(self.live.recorder.stop());
         // Keep the overlay visible through the handoff to the final transcription.
-        if session.phrases > 0 || session.started.elapsed() >= MIN_PRESS {
+        if let Some(focus) = session.command {
+            (self.live.on_event)(Event::Preview(String::new()));
+            if apply && session.started.elapsed() >= MIN_PRESS && session.pcm.len() <= LONG_PHRASE {
+                (self.live.on_event)(Event::Pending(self.live.pending.fetch_add(1, SeqCst) + 1));
+                let _ = self.live.jobs.send(Job::Command {
+                    pcm: session.pcm,
+                    focus,
+                });
+            }
+        } else if session.phrases > 0 || session.started.elapsed() >= MIN_PRESS {
             self.live.queue_phrase(session.pcm, true);
         }
         (self.live.on_event)(Event::Recording(false));
@@ -258,6 +310,18 @@ fn segmenter(live: &Live, wake: mpsc::Receiver<()>, vad_path: &Path) {
                 break;
             };
             session.pcm.extend(live.recorder.drain());
+            // Never send command audio to the partial-typing path, even across a pause.
+            if session.command.is_some() {
+                if session.started.elapsed() >= Duration::from_secs(20) {
+                    live.recorder.stop();
+                    *guard = None;
+                    (live.on_event)(Event::Recording(false));
+                    (live.on_event)(Event::Preview(String::new()));
+                    live.notice("Command timed out");
+                    break;
+                }
+                continue;
+            }
             let active = match session.heard.scan(vad, &session.pcm) {
                 Ok(active) => active,
                 Err(e) => {
@@ -356,7 +420,10 @@ fn worker(live: &Live, rx: mpsc::Receiver<Job>, writes: mpsc::Sender<Write>, mod
         };
         // a new language takes effect when a dictation starts, never inside one
         let wanted = live.settings.lock().unwrap().language;
-        if matches!(job, Job::Warm) {
+        if let Job::Warm { dictating } = job {
+            if dictating {
+                let _ = writes.send(Write::Begin);
+            }
             if wanted != language {
                 log::info!("dictating in {wanted:?} from now on");
                 (stt, punct, language) = (None, None, wanted);
@@ -383,15 +450,29 @@ fn worker(live: &Live, rx: mpsc::Receiver<Job>, writes: mpsc::Sender<Write>, mod
         }
         let Some(model) = stt.as_mut() else {
             match job {
-                Job::Warm => live.notice(text(Text::ModelFailed)),
+                Job::Warm { .. } => live.notice(text(Text::ModelFailed)),
                 Job::Preview { .. } => live.previewing.store(false, SeqCst),
-                Job::Phrase { .. } => live.phrase_done(),
+                Job::Phrase { .. } | Job::Command { .. } => live.phrase_done(),
                 Job::Settle => {}
             }
             continue;
         };
         match job {
-            Job::Warm => {}
+            Job::Warm { .. } => {}
+            Job::Command { pcm, focus } => match model.transcribe_command(&pcm, "", false) {
+                Ok((request, scores))
+                    if !request.trim().is_empty()
+                        && !scores.is_empty()
+                        && scores.iter().all(|&score| score >= 0.5) =>
+                {
+                    let _ = writes.send(Write::Command { request, focus });
+                }
+                _ => {
+                    log::info!("command speech missing or uncertain");
+                    live.notice("Repeat the full command");
+                    live.phrase_done();
+                }
+            },
             Job::Settle => {
                 let _ = writes.send(Write::Settle(joiner.settle()));
             }
@@ -431,7 +512,7 @@ fn worker(live: &Live, rx: mpsc::Receiver<Job>, writes: mpsc::Sender<Write>, mod
                     log::error!("transcribe: {e}");
                     String::new()
                 });
-                log::info!("transcribed in {:.2}s: {text:?}", t.elapsed().as_secs_f32());
+                log::info!("transcribed in {:.2}s", t.elapsed().as_secs_f32());
                 let trailing_space = live.settings.lock().unwrap().trailing_space;
                 let edit = joiner.next(&text, last, trailing_space, |w| labels(&punct, w));
                 if let Some(dir) = &keep {
@@ -451,6 +532,8 @@ fn worker(live: &Live, rx: mpsc::Receiver<Job>, writes: mpsc::Sender<Write>, mod
 }
 
 enum Write {
+    Begin,
+    Command { request: String, focus: Focus },
     Early(Edit),
     Settle(Edit),
     Phrase(Edit),
@@ -461,21 +544,58 @@ fn typist(live: &Live, writes: mpsc::Receiver<Write>) {
     let mut paster = Paster::new()
         .inspect_err(|e| log::error!("clipboard: {e}"))
         .ok();
+    let mut recent = Recent::default();
     for write in writes {
-        let (Write::Early(edit) | Write::Settle(edit) | Write::Phrase(edit)) = &write;
+        let edit = match &write {
+            Write::Begin => {
+                recent.begin();
+                continue;
+            }
+            Write::Command { request, focus } => {
+                let result = paster
+                    .as_mut()
+                    .ok_or_else(|| "No keyboard available".to_string())
+                    .and_then(|p| p.command(focus, request, recent.get(focus)));
+                match result {
+                    Ok(()) => {
+                        log::info!("command applied");
+                        recent = Recent::default();
+                    }
+                    Err(reason) => {
+                        log::info!("command paused: {reason}");
+                        live.notice(&format!("{reason} · {request}"));
+                    }
+                }
+                live.phrase_done();
+                continue;
+            }
+            Write::Early(edit) | Write::Settle(edit) | Write::Phrase(edit) => edit,
+        };
         if matches!(write, Write::Phrase(_)) {
-            (live.on_event)(Event::Preview(String::new()));
+            let commanding = live
+                .session
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|s| s.command.is_some());
+            if !commanding {
+                (live.on_event)(Event::Preview(String::new()));
+            }
         }
         if !edit.is_empty() {
-            match paster.as_mut().map(|p| p.apply(edit)) {
-                Some(Ok(true)) => {}
+            let result = paster.as_mut().map(|p| p.apply(edit));
+            if !matches!(result, Some(Ok(true))) {
+                recent = Recent::default();
+            }
+            match result {
+                Some(Ok(true)) => recent.record(edit),
                 Some(Ok(false)) => live.notice(text(Text::PasteByHand)),
                 Some(Err(e)) => {
                     log::error!("paste: {e}");
                     live.notice(text(Text::PasteFailed));
                 }
                 None => {
-                    log::error!("no clipboard; lost {edit:?}");
+                    log::error!("cannot paste without a clipboard");
                     live.notice(text(Text::PasteFailed));
                 }
             }
@@ -484,6 +604,7 @@ fn typist(live: &Live, writes: mpsc::Receiver<Write>) {
             Write::Early(_) => live.pasting.store(false, SeqCst),
             Write::Phrase(_) => live.phrase_done(),
             Write::Settle(_) => {}
+            Write::Command { .. } | Write::Begin => unreachable!(),
         }
     }
 }

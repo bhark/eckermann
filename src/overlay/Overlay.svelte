@@ -61,6 +61,7 @@
   listen<Event>("overlay", ({ payload: e }) => {
     if (e.kind === "recording") {
       recording = e.value;
+      if (recording) notice = "";
       voice = 0;
       floorDb = Infinity;
     } else if (e.kind === "level") {
