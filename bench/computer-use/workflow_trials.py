@@ -25,6 +25,7 @@ from workflow_recent import context, requests
 from workflow_writer import example
 
 FROZEN = "56a8199fbcff3671f9ec632350f93bb2c98a0ceda75c92447b1003afc28774b4"
+TRANSFER = "0984eb2ed122f33015355fa427bb2acd67db73b509bb46532ed3db58af3ef1b2"
 EMPTY = "__empty_selection__"
 
 
@@ -53,6 +54,19 @@ def holdout():
                 row["selection"],
                 policy,
             )
+
+
+def transfer():
+    path = Path(__file__).with_name("workflow_transfer.py")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != TRANSFER:
+        raise ValueError("Transfer tasks have changed")
+    from workflow_transfer import recording, tasks
+
+    for lang in ("en", "da"):
+        for i, args in enumerate(tasks(lang)):
+            item = case(f"transfer-{lang}-{i}", *args)
+            text = item["request"]
+            yield dict(item, lang=lang, intended=text, recording=recording(lang, text))
 
 
 def boundaries():
@@ -261,6 +275,7 @@ SUITES = {
     "development": development,
     "legacy": legacy,
     "frozen": holdout,
+    "transfer": transfer,
     "piper-dev": lambda: speech_cases(True, voice="piper"),
     "piper": lambda: speech_cases(True, True, "piper"),
     "voice-dev": lambda: speech_cases(True),
@@ -308,13 +323,18 @@ def trial(t, args, post, planner, reader, verifier=None, audio=None):
         events=[],
         success=False,
     )
-    if args.speech_floor is not None:
-        from speech_check import minimum_score, norm
+    if args.suite == "transfer":
+        row["lang"] = t["lang"]
+        wav = t["recording"]
+        if audio:
+            row["command_sha256"] = hashlib.sha256(wav.read_bytes()).hexdigest()
+    elif args.speech_floor is not None:
         from workflow_speech import AUDIO, scored
 
         lang = t["lang"]
         path = AUDIO / (("piper-" if args.suite.startswith("piper") else "") + lang)
         data = scored(path, t["index"])
+        wav = path / f"{t['index']:04}.wav"
     with editor(spec) as send:
         prepared = None
         if audio:
@@ -325,21 +345,27 @@ def trial(t, args, post, planner, reader, verifier=None, audio=None):
             prepared = frame["image"], reader(decode(frame))
         start = time.monotonic()
         if audio:
-            data, elapsed = listen_scored(audio, path / f"{t['index']:04}.wav")
+            data, elapsed = listen_scored(audio, wav)
             row.update(audio=args.audio, recognition_ms=elapsed)
         if args.speech_floor is not None:
+            from speech_check import minimum_score, norm
+
+            text = data["text"]
             t = dict(
                 t,
-                request=data["text"],
-                misheard=norm(t["intended"]) != norm(data["text"]),
-                disagreement=norm(data["text"]) != norm(t["prompted"]),
-                miss=not spec["recent"].strip() or not data["text"].strip(),
+                request=text,
+                misheard=norm(t["intended"]) != norm(text),
+                miss=not text.strip() or ("prompted" in t and not spec["recent"].strip()),
             )
+            if "prompted" in t:
+                t["disagreement"] = norm(text) != norm(t["prompted"])
             row.update(speech_floor=args.speech_floor, score=minimum_score(data))
-        if args.suite.startswith(("voice", "piper")):
+        if "miss" in t:
             row["lang"] = t["lang"]
             if not args.suite.startswith("voice-text"):
-                row.update(disagreement=t["disagreement"], misheard=t["misheard"])
+                row["misheard"] = t["misheard"]
+                if "disagreement" in t:
+                    row["disagreement"] = t["disagreement"]
             if t["miss"]:
                 return dict(
                     row, ms=row.get("recognition_ms", 0), outcome="error", error="missing speech"
@@ -402,7 +428,10 @@ def trial(t, args, post, planner, reader, verifier=None, audio=None):
             actual = send(observe=spec["app"])
             grade(row, t, actual)
             if "misheard" in row and row["wrong"]:
-                row["case_only"] = actual["doc"].casefold() == t["expected"]["doc"].casefold()
+                row["case_only"] = (
+                    spec["app"] != "writer"
+                    and actual["doc"].casefold() == t["expected"]["doc"].casefold()
+                )
             if "answer" in t:
                 if not row.get("asked"):
                     row["success"] = False
@@ -447,7 +476,9 @@ def summary(paths, by=None):
             edits = [r for r in subset if r["policy"] == "edit"]
             completed = [r for r in edits if r["success"]]
             speech = []
-            if suite in ("piper", "piper-dev", "voice", "voice-dev"):
+            if suite in ("piper", "piper-dev", "voice", "voice-dev") or (
+                suite == "transfer" and audio != "cached"
+            ):
                 speech = [
                     "misheard",
                     count("misheard"),
@@ -600,14 +631,16 @@ if __name__ == "__main__":
     else:
         if args.speech_floor is not None and (
             not 0 <= args.speech_floor <= 1
-            or args.suite not in ("piper-dev", "piper", "voice-dev", "voice")
+            or args.suite not in ("piper-dev", "piper", "voice-dev", "voice", "transfer")
         ):
             p.error("Use a speech floor from zero to one with a recorded command suite")
         if not 0 <= args.shard < args.shards:
             p.error("invalid shard")
         if args.audio and (args.speech_floor is None or not args.model.startswith("small-")):
             p.error("Fresh audio requires a small policy, spoken suite and explicit speech floor")
-        if args.suite in ("frozen", "voice", "voice-text", "piper") and args.debug:
+        if args.suite == "transfer" and args.speech_floor is not None and not args.audio:
+            p.error("Use --audio to recognize transfer commands")
+        if args.suite in ("frozen", "voice", "voice-text", "piper", "transfer") and args.debug:
             p.error("Choose the development suite for debugging")
         if args.model.startswith("small-"):
             args.device = "cpu"

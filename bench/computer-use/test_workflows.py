@@ -41,7 +41,7 @@ from workflow_read import caret, reread, spans, surface
 from workflow_small import ACTIONS, VOCAB, labels, roles, tokens
 from workflow_small import decode as decode_plan
 from workflow_speech import task
-from workflow_trials import case, dialogues, grade, output, summary, trial
+from workflow_trials import case, dialogues, grade, output, summary, transfer, trial
 from workflow_verifier import Encoder, Review, effect, mask, shape
 
 TABLE = ["ctrl+F12", "Tab", "ctrl+a", "4", "Tab", "ctrl+a", "3", "Return"]
@@ -620,6 +620,19 @@ class Training(unittest.TestCase):
         for t in dialogues():
             if t["policy"] == "cancel":
                 self.assertEqual(t["expected"], [[s, 0] for s in t["spec"]["doc"].split("\n")])
+
+    def test_transfer_commands_and_recordings_are_distinct(self):
+        examples = list(transfer())
+        self.assertEqual(len(examples), 80)
+        self.assertEqual(len({t["recording"] for t in examples}), 80)
+        self.assertEqual(len({t["request"] for t in examples}), 80)
+        for lang in ("en", "da"):
+            batch = [t for t in examples if t["lang"] == lang]
+            self.assertEqual(len(batch), 40)
+            self.assertEqual(sum(t["policy"] == "edit" for t in batch), 28)
+        for t in examples:
+            if t["policy"] != "edit":
+                self.assertEqual(t["expected"]["doc"], t["spec"]["doc"] + t["spec"]["recent"])
 
     def test_restart_requires_matching_prefix(self):
         with TemporaryDirectory() as d:
