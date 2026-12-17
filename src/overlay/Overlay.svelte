@@ -76,7 +76,8 @@
   });
 
   // line breaks would collapse to nothing in the one-line preview
-  let text = $derived(notice || preview.replaceAll("\n\n", " ¶ ").replaceAll("\n", " ↵ "));
+  let [reason, heard] = $derived(notice.split("\n", 2));
+  let text = $derived(reason || preview.replaceAll("\n\n", " ¶ ").replaceAll("\n", " ↵ "));
 
   const energy = () => (recording ? voice : pending > 0 ? 0.35 : 0);
 
@@ -122,10 +123,13 @@
     class:open={shown && !!text}
     class:keepEnd
     class:notice={!!notice}
-    class:clipped={textWidth > MAX_WIDTH}
+    class:clipped={!notice && textWidth > MAX_WIDTH}
     style:width="{Math.min(textWidth, MAX_WIDTH)}px"
   >
-    <span bind:clientWidth={textWidth}>{text}</span>
+    <span bind:clientWidth={textWidth}>
+      {text}
+      {#if heard}<small>“{heard}”</small>{/if}
+    </span>
   </div>
   <canvas class="orb" bind:this={canvas}></canvas>
 </div>
@@ -172,7 +176,25 @@
     justify-content: flex-end;
   }
   .pill.notice {
+    height: auto;
+    min-height: 34px;
+    justify-content: center;
+    text-align: center;
     background: rgb(122 54 30 / 0.86);
+  }
+  .pill.notice span {
+    box-sizing: border-box;
+    max-width: 520px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 21px;
+    padding-block: 5px;
+  }
+  .pill small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 13px;
   }
   .pill.clipped {
     mask-image: linear-gradient(to right, transparent, #000 48px);

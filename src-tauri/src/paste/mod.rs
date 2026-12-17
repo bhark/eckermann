@@ -184,8 +184,7 @@ impl Paster {
         };
         let line = select(None)?;
         let recent = if line.ends_with(recent) { recent } else { "" };
-        let plan = crate::editing::Plan::request(request, recent, &line)
-            .ok_or("No clear edit on this line")?;
+        let plan = crate::editing::Plan::request(request, recent, &line)?;
         let count = plan.end - plan.start;
         let range = Some((line.chars().count() - plan.end, count));
         let selected = select(range)?;

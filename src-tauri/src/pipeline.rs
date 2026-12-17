@@ -460,16 +460,22 @@ fn worker(live: &Live, rx: mpsc::Receiver<Job>, writes: mpsc::Sender<Write>, mod
         match job {
             Job::Warm { .. } => {}
             Job::Command { pcm, focus } => match model.transcribe_command(&pcm, "", false) {
-                Ok((request, scores))
-                    if !request.trim().is_empty()
-                        && !scores.is_empty()
-                        && scores.iter().all(|&score| score >= 0.5) =>
-                {
-                    let _ = writes.send(Write::Command { request, focus });
+                Ok((request, scores)) if !request.trim().is_empty() && !scores.is_empty() => {
+                    if scores.iter().all(|&score| score >= 0.5) {
+                        let _ = writes.send(Write::Command { request, focus });
+                    } else {
+                        log::info!("command speech uncertain");
+                        live.notice(&format!("Speech uncertain · no input sent\n{request}"));
+                        live.phrase_done();
+                    }
                 }
-                _ => {
-                    log::info!("command speech missing or uncertain");
-                    live.notice("Repeat the full command");
+                result => {
+                    log::info!("command speech unavailable");
+                    live.notice(if result.is_err() {
+                        "Command transcription failed"
+                    } else {
+                        "No command heard"
+                    });
                     live.phrase_done();
                 }
             },
@@ -563,7 +569,7 @@ fn typist(live: &Live, writes: mpsc::Receiver<Write>) {
                     }
                     Err(reason) => {
                         log::info!("command paused: {reason}");
-                        live.notice(&format!("{reason} · {request}"));
+                        live.notice(&format!("{reason}\n{request}"));
                     }
                 }
                 live.phrase_done();

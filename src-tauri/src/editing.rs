@@ -89,26 +89,44 @@ pub struct Plan {
 
 #[cfg(target_os = "linux")]
 impl Plan {
-    pub fn request(request: &str, recent: &str, line: &str) -> Option<Self> {
+    pub fn request(request: &str, recent: &str, line: &str) -> Result<Self, &'static str> {
         use std::{
             io::Write,
             process::{Command, Stdio},
         };
         let mut child = Command::new("timeout")
             .args(["5", "python3"])
-            .arg(std::env::var_os("ECKERMANN_COMMAND_PLANNER")?)
+            .arg(std::env::var_os("ECKERMANN_COMMAND_PLANNER").ok_or("Command planner disabled")?)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .ok()?;
+            .map_err(|_| "Could not start the command planner")?;
         let input = serde_json::json!({"request":request,"recent":recent,"line":line});
-        let sent = writeln!(child.stdin.take()?, "{input}");
-        let output = child.wait_with_output().ok()?;
-        if sent.is_err() || !output.status.success() {
-            return None;
+        let sent = writeln!(child.stdin.take().expect("piped stdin"), "{input}");
+        let output = child
+            .wait_with_output()
+            .map_err(|_| "Command planner failed")?;
+        if output.status.code() == Some(124) {
+            return Err("Command planner timed out");
         }
-        let plan: Self = serde_json::from_slice(&output.stdout).ok()?;
-        plan.valid(request, recent, line).then_some(plan)
+        if sent.is_err() || !output.status.success() {
+            return Err("Command planner failed");
+        }
+        Self::decode(&output.stdout, request, recent, line)
+    }
+
+    fn decode(
+        output: &[u8],
+        request: &str,
+        recent: &str,
+        line: &str,
+    ) -> Result<Self, &'static str> {
+        let plan = serde_json::from_slice::<Option<Self>>(output)
+            .map_err(|_| "Invalid response from the command planner")?
+            .ok_or("The line editor couldn't match this request")?;
+        plan.valid(request, recent, line)
+            .then_some(plan)
+            .ok_or("Could not verify the proposed edit")
     }
 
     fn valid(&self, request: &str, recent: &str, line: &str) -> bool {
@@ -135,6 +153,23 @@ impl Plan {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguish_no_plan_from_invalid_output_without_echoing_content() {
+        let error = |bytes: &[u8]| Plan::decode(bytes, "private", "", "private").unwrap_err();
+        assert_eq!(
+            error(b"null"),
+            "The line editor couldn't match this request"
+        );
+        assert_eq!(
+            error(b"private"),
+            "Invalid response from the command planner"
+        );
+        assert_eq!(
+            error(br#"{"start":0,"end":99}"#),
+            "Could not verify the proposed edit"
+        );
+    }
 
     #[test]
     fn restrict_mutations_to_literal_replacements_and_exact_recent_suffix() {
