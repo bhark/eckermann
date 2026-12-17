@@ -82,7 +82,7 @@ To continue a long trial use `--resume "$W/results.jsonl"` instead of redirectin
 
 ## Try your own words on a laptop
 
-Make a local bundle on Linux with the extra visual exercises. This step uses fixed examples and checks the final saved document or selection in each isolated application. Copy the printed folder and the source at the same revision to the test machine. Use the timing dependencies above and Tkinter.
+Make a local bundle on Linux with the extra visual exercises. This step uses fixed examples and checks the final saved document or selection in each isolated application. The printed folder includes the runner and a copy of the [laptop guide](LAPTOP.md). Copy that folder to the test machine. Use the timing dependencies above and Tkinter.
 
 ```sh
 python3 workflow_bench.py --make small-context --support 0.86 --practice

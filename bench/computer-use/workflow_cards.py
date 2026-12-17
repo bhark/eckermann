@@ -84,6 +84,8 @@ def build(folder):
                 context = " ".join(
                     s[3:] if s.startswith("@") else s[1:] for s in plan if s.startswith(("@", "="))
                 )
+                if any(step.startswith("=") for step in plan):
+                    context = "Replace " + context
                 if "ctrl+F12" in plan:
                     context += " 3 rows 4 columns"
                 row = dict(events=[])

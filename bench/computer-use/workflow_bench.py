@@ -60,6 +60,22 @@ def checksum(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
+def pack_runner(folder):
+    """Include just the local runner and its imports. Never copy a working tree or run logs."""
+    lab = Path(__file__).resolve().parent
+    scripts = folder / "lab"
+    scripts.mkdir()
+    modules = (
+        "agent document_control fetch page_policy reading workflow_bench workflow_cards "
+        "workflow_control workflow_dialogue workflow_features workflow_light workflow_policy "
+        "workflow_practice workflow_read workflow_small workflow_sources workflow_verifier"
+    )
+    for name in modules.split():
+        shutil.copyfile(lab / (name + ".py"), scripts / (name + ".py"))
+    shutil.copyfile(lab / "models.json", scripts / "models.json")
+    shutil.copyfile(lab / "LAPTOP.md", folder / "README.md")
+
+
 def make(name, support, practice=False):
     # Only creation needs the Linux guest. Never package screen traces supplied by a user.
     from desktop import desktop
@@ -94,6 +110,7 @@ def make(name, support, practice=False):
         from workflow_cards import build
 
         build(folder / "exercises")
+        pack_runner(folder)
     hashes = {str(p.relative_to(folder)): checksum(p) for p in folder.rglob("*") if p.is_file()}
     manifest = dict(version=1, model=name, support=support, sha256=hashes)
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
