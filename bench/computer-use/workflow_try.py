@@ -95,10 +95,13 @@ def run(args, request, proc=None):
         print("Plan", json.dumps(row.get("plan"), ensure_ascii=False))
         if result == "ask":
             print(row["events"][-1]["action"]["text"])
+        actual = None
         try:
-            print("Document", json.dumps(send(observe=args.editor), ensure_ascii=False))
+            actual = send(observe=args.editor)
+            print("Document", json.dumps(actual, ensure_ascii=False))
         except (RuntimeError, ValueError):
             print("The editor could not save a final observation")
+        return trace, actual
 
 
 if __name__ == "__main__":

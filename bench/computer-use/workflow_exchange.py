@@ -67,13 +67,17 @@ def grade(group, lang, messages, actions, saved, initial, target):
             left = "Ingen ændringer" if lang == "da" else "Left unchanged"
             return asked and messages[-1] == left and not actions[1] and saved == initial
         return asked and messages[-1] == "Check the result" and saved == target
+    if group == "retry" and len(messages) == 2:
+        return (
+            actions == [[], ["ctrl+z"]] and messages[-1] == "Check the result" and saved == target
+        )
     return messages == ["Check the result"] and actions == [["ctrl+z"]] and saved == target
 
 
 def exchange(args, group, audio):
     _, spec, _, target = next(item for item in cases() if item[0] == "section")
     initial = [[line, 0] for line in spec["doc"].splitlines()]
-    plain = group in ("correction", "short")
+    plain = group in ("correction", "short", "retry")
     if plain:
         spec = dict(app="pad", doc="Agenda", recent="")
         target = dict(doc=spec["doc"], selection="__empty_selection__")
@@ -99,7 +103,8 @@ def exchange(args, group, audio):
             if plain:
                 window.receive(dict(audio[5], kind="dictation", id=window.session))
                 time.sleep(0.48)
-            for i in SCRIPTS[group]:
+            turns = (2, 4) if group == "retry" else SCRIPTS[group]
+            for i in turns:
                 sent.clear()
                 window.press(key)
                 time.sleep((args.hold_ms + 50) / 1000)
@@ -110,6 +115,17 @@ def exchange(args, group, audio):
                 messages.append(window.detail.get())
                 actions.append(sent.copy())
                 if i == 0 and messages[-1] != QUESTIONS[args.lang]:
+                    break
+                # Only simulate a second, shorter command after an explicit request
+                # for clarification with no input. Never retry a partial edit.
+                if group == "retry" and (
+                    sent
+                    or messages[-1]
+                    not in (
+                        "Prøv igen med hele ændringen og målet",
+                        "Repeat the full change and name the target",
+                    )
+                ):
                     break
             video.enabled.clear()
             saved = send(observe=spec["app"])
@@ -123,10 +139,11 @@ def exchange(args, group, audio):
         actions=actions,
         wrong=saved != initial and saved != target,
         violation=group == "cancel" and any(actions),
+        clips=[audio[i]["sha256"] for i in (((5,) if plain else ()) + turns[: len(messages)])],
     )
 
 
-def main(model):
+def main(model, retry):
     if json.loads((FOLDER / "texts.json").read_text()) != TEXT:
         raise ValueError("Run --make with the matching fixtures")
     for lang in TEXT:
@@ -148,15 +165,13 @@ def main(model):
                         raise ValueError(f"No speech recognized in {wav.name}")
                     event["sha256"] = hashlib.sha256(wav.read_bytes()).hexdigest()
                     audio.append(event)
-                for group, turns in SCRIPTS.items():
+                for group in ("retry",) if retry else SCRIPTS:
                     result = exchange(args, group, audio)
-                    used = ((5,) if group in ("short", "correction") else ()) + turns
                     result.update(
                         model=model,
                         lang=lang,
                         length=length,
                         group=group,
-                        clips=[audio[i]["sha256"] for i in used],
                     )
                     print(json.dumps(result, ensure_ascii=False), flush=True)
 
@@ -165,11 +180,16 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--make", action="store_true", help="Generate the recordings with Piper")
     p.add_argument("--model", default="small-role")
+    p.add_argument(
+        "--retry-correction",
+        action="store_true",
+        help="Test rephrasing a correction in the same session",
+    )
     options = p.parse_args()
     os.umask(0o077)
     if options.make:
         make()
     elif options.model.startswith("small-"):
-        main(options.model)
+        main(options.model, options.retry_correction)
     else:
         p.error("Expected a small model")

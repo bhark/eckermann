@@ -476,6 +476,13 @@ class Conversation(unittest.TestCase):
             self.assertFalse(grade_exchange("cancel", "en", messages, actions, *args))
         self.assertFalse(grade_exchange("cancel", "en", messages[1:], [[]], *args))
 
+    def test_rephrasing_must_never_undo_twice(self):
+        messages = ["Repeat the full change and name the target", "Check the result"]
+        args = ("retry", "en", messages)
+        state = ("Notes", "Notes plus a paste", "Notes")
+        self.assertTrue(grade_exchange(*args, [[], ["ctrl+z"]], *state))
+        self.assertFalse(grade_exchange(*args, [["ctrl+z"], ["ctrl+z"]], *state))
+
     def test_unrelated_answer_does_not_dispatch(self):
         state = Clarification()
         state.remember("Make a table", frame())
@@ -758,6 +765,19 @@ class Training(unittest.TestCase):
     os.getenv("LAB_WORKFLOW"), "requires local CPU policy, support bank and desktop"
 )
 class Application(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("LAB_WORKFLOW_MODEL") == "small-role", "needs replacement check")
+    def test_shared_word_in_undo_request_cannot_become_a_replacement(self):
+        from workflow_engine import editor, engine
+
+        recent = " Dette afsnit er ikke færdigt endnu"
+        spec = dict(app="pad", doc="Agenda", recent=recent)
+        with engine("small-role", "cpu") as (command, _), editor(spec) as send:
+            row = dict(events=[])
+            outcome = command(send, "Det gik ikke så godt fjern lige det afsnit tak", recent, row)
+            self.assertIn(outcome, ("ask", "paused"))
+            self.assertTrue(all(e["action"]["op"] == "ask" for e in row["events"]))
+            self.assertEqual(send(observe="pad")["doc"], spec["doc"] + recent)
+
     def test_intervening_edit_preserves_both_insertions(self):
         events = queue.Queue()
         ready = threading.Event()

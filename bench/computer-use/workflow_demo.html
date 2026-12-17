@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:">
+<title>Eckermann · Spoken editing</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--text:#172d32;--teal:#086253;--gray:#53676a;--paper:#f6f5f0;--rule:#d8dfdb}
+body{margin:0 auto;width:min(1440px,94%);background:var(--paper);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+header,nav,.line,.transport{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{margin:26px 0 20px;justify-content:space-between}
+.logo{font:600 30px Georgia,serif;letter-spacing:-1px}
+.small,footer{font-size:14px;color:var(--gray)}
+h1{font:normal clamp(24px,2.1vw,36px)/1.12 Georgia,serif;margin:14px 0}
+nav{margin-bottom:20px;gap:5px;border-bottom:1px solid var(--rule)}
+button{font:inherit;color:inherit;cursor:pointer;background:transparent;border:1px solid var(--rule);padding:7px 12px;border-radius:8px}
+nav button{border:0;border-bottom:3px solid transparent;border-radius:0;color:var(--gray);padding:10px 14px}
+nav button[aria-pressed=true]{color:var(--teal);border-color:var(--teal);font-weight:600}
+button:hover:enabled{background:#dbeae3}
+button:disabled{opacity:.42;cursor:default}
+button:focus-visible,input:focus-visible{outline:3px solid #009575;outline-offset:2px}
+.layout{display:grid;grid-template-columns: minmax(0,1fr) clamp(285px,26vw,375px);gap:clamp(16px,2vw,34px)}
+.panel{border-radius:14px;background:#fff;border:1px solid var(--rule);overflow:hidden}
+#stage{position:relative;overflow:hidden;background:#1f3137;cursor:zoom-in;aspect-ratio:16/9}
+#stage.zoom{cursor:zoom-out}
+#surface,#picture{width:100%;display:block}
+#stage.zoom #surface{transform:scale(2)}
+#marker{position:absolute;border-radius:100%;border:3px solid #e35727;width:19px;height:19px;transform:translate(-50%,-50%);box-shadow:0 0 0 1px white}
+.line{justify-content:space-between}
+.controls{padding:14px 18px 17px}
+#action{font-weight:600;overflow-wrap:anywhere}
+#stamp{font-size:14px;font-variant-numeric:tabular-nums;color:var(--gray)}
+input{margin:13px 0;width:100%;accent-color:var(--teal)}
+.transport{gap:7px}
+.transport button{font-size:14px}
+#play{background:var(--teal);color:white;min-width:80px}
+#zoom{margin-left:auto}
+aside{padding:4px 2px}
+.kicker{font-size:12px;text-transform:uppercase;letter-spacing:1.2px;font-weight:650;color:var(--gray)}
+#badge{border-radius:16px;font-size:13px;padding:4px 10px;background:#f5e5c4;color:#744010}
+#badge.good{background:#dcece3;color:#0a5d48}
+#transcript,#replyText{font-size:17px;margin:6px 0 14px;overflow-wrap:anywhere}
+audio{display:block;width:100%;height:40px;margin:7px 0 14px}
+.details{padding-top:16px;border-top:1px solid var(--rule);margin-top:20px}
+footer{padding:18px 0;border-top:1px solid var(--rule);margin:24px 0}
+@media(max-width:900px){.layout{grid-template-columns:1fr}header{margin:14px 0}nav button{font-size:14px;padding:6px}.controls{padding:10px}.transport button{padding:6px 9px}}
+</style>
+<header><div class="logo">Eckermann</div><div class="small">Computer control lab &nbsp; / &nbsp; Recorded examples</div></header>
+<nav id="tabs" aria-label="Example"></nav>
+<div class="layout">
+<main class="panel">
+  <div id="stage"><div id="surface"><img id="picture" alt="Isolated Linux editor"><span id="marker" hidden></span></div></div>
+  <div class="controls">
+    <div class="line"><span id="action"></span><span id="stamp"></span></div>
+    <input id="scrub" type="range" min="0" value="0" aria-label="Recorded frame">
+    <div class="transport">
+      <button id="play">Play</button><button id="prev">Back</button><button id="next">Next</button>
+      <button id="end">Result</button><button id="zoom">Zoom in</button>
+    </div>
+  </div>
+</main>
+<aside>
+  <div class="line"><span id="language" class="kicker"></span><strong id="badge"></strong></div>
+  <h1 id="title"></h1>
+  <div class="kicker">Recognized speech</div>
+  <p id="transcript"></p>
+  <label class="small">Command <audio id="clip" controls preload="metadata"></audio></label>
+  <div id="reply">
+    <div class="kicker">Recognized answer</div><p id="replyText"></p>
+    <audio id="response" aria-label="Answer" controls preload="metadata"></audio>
+  </div>
+  <div class="details small" id="details"></div>
+</aside>
+</div>
+<footer>These four examples use synthetic voices and sample documents. Play steps through recorded frames at a readable pace. Listen to the audio separately. Times start after the first transcription and include any follow-up recognition. All content stays in this file.</footer>
+<script>
+const recordings=/* RECORDINGS */;
+const $=id=>document.getElementById(id);
+let trial,frame=0,timer;
+function stop(){clearTimeout(timer);timer=null;$("play").textContent="Play"}
+function show(i){
+  const frames=trial.frames, last=frames.length-1;
+  frame=Math.min(last,Math.max(0,i));
+  const shot=frames[frame], action=shot.action;
+  $("picture").src=shot.image;
+  $("marker").hidden=action?.x===undefined;
+  if(!$("marker").hidden){
+    $("marker").style.left=action.x/10+"%";
+    $("marker").style.top=action.y/10+"%";
+  }
+  $("action").textContent=!action ? trial.outcome+" · Final frame" :
+    action.op==="ask" ? action.text : action.op==="key" ? "Press "+action.key :
+    action.op==="double" ? "Double-click the word" : action.op;
+  $("stamp").textContent=(frame+1)+" / "+frames.length+" · "+shot.at+" ms";
+  $("prev").disabled=frame===0;
+  $("next").disabled=$("end").disabled=frame===last;
+  $("scrub").max=last;
+  $("scrub").value=frame;
+  $("play").disabled=!last;
+}
+function advance(){
+  if(frame===trial.frames.length-1){stop();return}
+  $("play").textContent="Pause";
+  const delay=trial.frames[frame].action?.op==="ask"?1600:700;
+  timer=setTimeout(()=>{show(frame+1);advance()},delay);
+}
+function zoom(x=50,y=40){
+  const active=$("stage").classList.toggle("zoom");
+  $("surface").style.transformOrigin=x+"% "+y+"%";
+  $("zoom").textContent=active?"Zoom out":"Zoom in";
+}
+function choose(index){
+  stop();
+  if($("stage").classList.contains("zoom"))zoom();
+  trial=recordings[index];
+  [...$("tabs").children].forEach((el,i)=>el.setAttribute("aria-pressed",i===index));
+  $("language").textContent=trial.lang==="en"?"English":"Danish";
+  $("title").textContent=trial.label;
+  $("badge").textContent=trial.outcome;
+  $("badge").classList.toggle("good",trial.outcome==="Verified edit");
+  $("transcript").lang=trial.lang;
+  const [command,answer]=trial.transcript.split(" / ");
+  $("transcript").textContent=command;
+  $("replyText").textContent=answer||"Uncertain answer";
+  $("clip").src=trial.command;
+  $("reply").hidden=!trial.answer;
+  $("response").pause();
+  if(trial.answer)$("response").src=trial.answer;
+  else $("response").removeAttribute("src");
+  const count=trial.frames.filter(s=>s.action&&s.action.op!=="ask").length;
+  $("details").textContent=(count===0?"No actions sent. ":count+(count===1?" action sent. ":" actions sent. "))+(trial.outcome==="Verified edit" ?
+    (index===0?"The saved document preserves the first section and contains a heading, a 3 × 4 table and two separate paragraphs.":"The final document matches the text before the last paste.") :
+    trial.outcome==="No input"?"The editor stayed unchanged. "+(trial.reason||"The planner asked for clarification.") :
+    "The saved result did not match the requested change.");
+  show(0);
+  if(index===0)zoom();else zoom(4,6);
+}
+recordings.forEach((item,i)=>{
+  const button=document.createElement("button");
+  button.textContent=item.label;
+  button.onclick=()=>choose(i);
+  $("tabs").append(button);
+});
+$("play").onclick=()=>{if(timer){stop();return}if(frame===trial.frames.length-1)show(0);advance()};
+$("prev").onclick=()=>{stop();show(frame-1)};
+$("next").onclick=()=>{stop();show(frame+1)};
+$("end").onclick=()=>{stop();show(trial.frames.length-1)};
+$("scrub").oninput=()=>{stop();show(Number($("scrub").value))};
+$("zoom").onclick=()=>zoom();
+$("stage").onclick=e=>{
+  const r=$("stage").getBoundingClientRect();
+  zoom(100*(e.clientX-r.left)/r.width,100*(e.clientY-r.top)/r.height);
+};
+$("clip").onplay=()=>$("response").pause();
+$("response").onplay=()=>$("clip").pause();
+choose(0);
+</script>
+</html>
