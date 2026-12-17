@@ -11,7 +11,7 @@ from pathlib import Path
 from workflow_bench import load_policy, load_words, restore
 from workflow_cards import cases
 from workflow_control import check
-from workflow_dialogue import GRID
+from workflow_dialogue import GRID, TURN, dimensions_only
 from workflow_policy import transcript
 
 OUTCOMES = {
@@ -22,11 +22,28 @@ OUTCOMES = {
 }
 
 
-def grade(policy, words, recent, reference, request):
+def grade(policy, words, recent, reference, request, *, ask=False, answer=None):
     planner, review = policy
-    plan = planner.predict(request, recent, transcript(words))
+    if TURN.strip() in request:
+        return "pause"
+    screen = transcript(words)
+    plan = planner.predict(request, recent, screen)
+    response = request
+    if plan == [GRID]:
+        if answer is None:
+            return "question" if ask else "pause"
+        if not dimensions_only(answer):
+            return "pause"
+        response = answer
+        request += TURN + answer
+        plan = planner.predict(request, recent, screen)
+        if "ctrl+F12" not in plan:
+            return "pause"
+    elif answer is not None:
+        # A replay on another model must still ask before using the stored answer.
+        return "pause"
     try:
-        check(plan, request, recent, words, (1920, 1080))
+        check(plan, response, recent, words, (1920, 1080))
     except ValueError:
         return "pause"
     if plan in (["?"], [GRID], ["."]) or (review and review(request, plan, {})):
@@ -49,20 +66,29 @@ class Practice:
         self.digest = config["sha256"][config["model"] + ".onnx"]
         self.counts = Counter()
 
-    def attempt(self, name, request, log=None):
+    def attempt(self, name, request, log=None, *, ask=False, answer=None):
         if name not in self.tasks or not isinstance(request, str) or len(request) > 1200:
             raise ValueError("Invalid exercise or command")
+        if answer is not None and (not isinstance(answer, str) or len(answer) > 1200):
+            raise ValueError("Invalid follow-up")
         start = time.perf_counter()
         request = request.strip()
-        status = grade(self.policy, *self.tasks[name], request) if request else "skip"
+        status = (
+            grade(self.policy, *self.tasks[name], request, ask=ask, answer=answer)
+            if request
+            else "skip"
+        )
         ms = round(1000 * (time.perf_counter() - start), 1)
+        if status == "question":
+            return status, ms
         if log is not None:
             log.write(
                 json.dumps(
                     dict(
-                        version=1,
+                        version=2,
                         task=name,
                         request=request,
+                        answer=answer,
                         status=status,
                         model_sha256=self.digest,
                     ),
@@ -78,9 +104,10 @@ class Practice:
         with path.open(encoding="utf-8") as handle:
             for line in handle:
                 item = json.loads(line)
-                if item.get("version") != 1:
+                if item.get("version") not in (1, 2):
                     raise ValueError("Unsupported practice log")
-                status, ms = self.attempt(item["task"], item["request"])
+                answer = item["answer"] if item["version"] == 2 else None
+                status, ms = self.attempt(item["task"], item["request"], answer=answer)
                 print(item["task"], status, ms, "ms")
         print(dict(self.counts))
 
@@ -97,6 +124,7 @@ def window(root, practice, lang, log):
     names = list(practice.tasks)
     page = 0
     submitted = False
+    pending = None
     ink, muted, accent = "#172b36", "#4b5c69", "#14665a"
     bg = "#f3f5f6"
     root.title(tr("Eckermann · Practice", "Eckermann · Øvelser"))
@@ -154,8 +182,9 @@ def window(root, practice, lang, log):
     )
 
     def show():
-        nonlocal submitted
+        nonlocal submitted, pending
         submitted = False
+        pending = None
         name = names[page]
         heading.configure(
             text=tr("Describe the change", "Beskriv ændringen") + f"     {page + 1} / {len(names)}"
@@ -215,7 +244,7 @@ def window(root, practice, lang, log):
         root.bind("<Return>", lambda _: root.destroy())
 
     def check_answer(event=None, skipped=False):
-        nonlocal submitted
+        nonlocal submitted, pending
         if submitted:
             advance()
             return
@@ -225,7 +254,19 @@ def window(root, practice, lang, log):
                 text=tr("Enter a command up to 1,200 characters.", "Brug mellem 1 og 1.200 tegn.")
             )
             return
-        status, ms = practice.attempt(names[page], phrase, log)
+        status, ms = practice.attempt(
+            names[page], pending or phrase, log, ask=True, answer=phrase if pending else None
+        )
+        if status == "question":
+            pending = phrase
+            message.configure(
+                text=tr("How many rows and columns?", "Hvor mange rækker og kolonner?"),
+                fg=accent,
+            )
+            answer.delete("1.0", "end")
+            answer.focus_set()
+            submit.configure(text=tr("Answer", "Svar"))
+            return
         submitted = True
         if skipped:
             advance()

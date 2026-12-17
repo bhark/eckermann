@@ -22,9 +22,11 @@ On an Apple silicon machine, use a native arm64 Python. The timing report includ
 
 Use `--lang da` for Danish labels. Each exercise shows a document before and after a change. Describe the change in your own words, in English or Danish. Type into the field or dictate using your usual tool. Press Return to check the plan and Return again to advance. Escape closes the window.
 
+If the planner asks for table dimensions, give just the number of rows and columns. Press Return to submit your answer. The exercise counts both turns together. Skipping the answer counts as a pause. You can take your time on the fixed screenshots. The separate live desktop expires questions after 30 seconds.
+
 The planner sees the starting words, any indicated recent insertion and your command. The score counts exact matches with a sequence verified in a disposable Linux editor. A different sequence could work too. These are positive tasks and cannot establish how reliably the planner refuses unrelated requests. No actions run on the laptop.
 
-The exercise reads no microphone, screen or clipboard. The app you use for dictation retains its own settings. Nothing is saved by the practice window unless you explicitly add `--save-phrases answers.jsonl`. That option creates a new file containing verbatim commands. Only include examples you want to keep. To score that file again, use `--review answers.jsonl` in place of the save option.
+The exercise reads no microphone, screen or clipboard. The app you use for dictation retains its own settings. Nothing is saved by the practice window unless you explicitly add `--save-phrases answers.jsonl`. That option creates a new file containing verbatim commands and any answers to questions. Only include examples you want to keep. To score that file again, use `--review answers.jsonl` in place of the save option.
 
 ## Measure the planner
 

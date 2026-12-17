@@ -4,11 +4,13 @@ import io
 import json
 import os
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from reading import Word
 from workflow_cards import cases
+from workflow_dialogue import GRID, TURN
 from workflow_practice import Practice, grade
 
 
@@ -46,6 +48,31 @@ class Exercises(unittest.TestCase):
             practice.attempt("other", "select all")
         with self.assertRaises(ValueError):
             practice.attempt("destination", "x" * 1201)
+
+    def test_table_answer_requires_the_question_and_counts_once(self):
+        practice = Practice.__new__(Practice)
+        grid = next(plan for name, _, plan, _ in cases() if name == "grid")
+        practice.tasks = {"grid": ([], "", grid)}
+        practice.digest = "test"
+        practice.counts = Counter()
+        planner = Mock()
+        practice.policy = planner, None
+        planner.predict.side_effect = [[GRID], [GRID], grid]
+        phrase = "Insert a table with three cells and four columns"
+        answer = "3 rows 4 columns"
+        log = io.StringIO()
+        self.assertEqual(practice.attempt("grid", phrase, log, ask=True)[0], "question")
+        self.assertFalse(log.getvalue())
+        self.assertFalse(practice.counts)
+        self.assertEqual(practice.attempt("grid", phrase, log, answer=answer)[0], "match")
+        planner.predict.assert_called_with(phrase + TURN + answer, "", [])
+        self.assertEqual(practice.counts, {"match": 1})
+        self.assertEqual(json.loads(log.getvalue())["answer"], answer)
+        planner.predict.side_effect = [grid, [GRID], [GRID], ["ctrl+a"]]
+        self.assertEqual(practice.attempt("grid", phrase, answer=answer)[0], "pause")
+        self.assertEqual(practice.attempt("grid", phrase, answer="Select all")[0], "pause")
+        self.assertEqual(practice.attempt("grid", phrase, answer=answer)[0], "pause")
+        self.assertEqual(practice.attempt("grid", phrase + TURN + answer)[0], "pause")
 
     def test_distinct_visual_goals(self):
         exercises = list(cases())
