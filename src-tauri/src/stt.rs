@@ -30,12 +30,39 @@ struct Filter {
 impl Stt {
     /// `vad` is a Silero VAD model; without it whisper invents text from silence and noise.
     pub fn load(model: &Path, vad: &Path, profile: &'static Profile) -> Result<Self, String> {
-        whisper_rs::install_logging_hooks();
+        // Edda is a turbo fine-tune and uses turbo's alignment heads.
+        Self::load_with_params(
+            model,
+            vad,
+            profile,
+            WhisperContextParameters::default(),
+            DtwModelPreset::LargeV3Turbo,
+        )
+    }
+
+    /// Force CPU recognition for local hardware comparisons, including on Vulkan hosts.
+    pub fn load_cpu(
+        model: &Path,
+        vad: &Path,
+        profile: &'static Profile,
+        preset: DtwModelPreset,
+    ) -> Result<Self, String> {
         let mut cp = WhisperContextParameters::default();
-        // edda is a turbo fine-tune, and turbo's alignment heads still time its words
+        cp.use_gpu(false);
+        Self::load_with_params(model, vad, profile, cp, preset)
+    }
+
+    fn load_with_params(
+        model: &Path,
+        vad: &Path,
+        profile: &'static Profile,
+        mut cp: WhisperContextParameters<'_>,
+        preset: DtwModelPreset,
+    ) -> Result<Self, String> {
+        whisper_rs::install_logging_hooks();
         cp.dtw_parameters(DtwParameters {
             mode: DtwMode::ModelPreset {
-                model_preset: DtwModelPreset::LargeV3Turbo,
+                model_preset: preset,
             },
             ..Default::default()
         });
@@ -69,18 +96,19 @@ impl Stt {
     /// 16 kHz mono samples in, text out; empty when nobody spoke.
     /// `prompt` is the text just before this audio, so a phrase continues it.
     pub fn transcribe(&mut self, pcm: &[f32], prompt: &str) -> Result<String, String> {
-        self.recognize(pcm, prompt, None, None)
+        self.recognize(pcm, prompt, None, None, false)
     }
 
     /// Return the decoder probabilities of tokens containing letters or digits.
     /// The command experiment uses these raw scores as diagnostics.
-    pub fn transcribe_scored(
+    pub fn transcribe_command(
         &mut self,
         pcm: &[f32],
         prompt: &str,
+        short_context: bool,
     ) -> Result<(String, Vec<f32>), String> {
         let mut scores = Vec::new();
-        let text = self.recognize(pcm, prompt, None, Some(&mut scores))?;
+        let text = self.recognize(pcm, prompt, None, Some(&mut scores), short_context)?;
         Ok((text, scores))
     }
 
@@ -91,7 +119,7 @@ impl Stt {
         prompt: &str,
         abort: &AtomicBool,
     ) -> Result<String, String> {
-        self.recognize(pcm, prompt, Some(abort), None)
+        self.recognize(pcm, prompt, Some(abort), None, true)
     }
 
     fn recognize(
@@ -100,6 +128,7 @@ impl Stt {
         prompt: &str,
         preview: Option<&AtomicBool>,
         mut scores: Option<&mut Vec<f32>>,
+        short_context: bool,
     ) -> Result<String, String> {
         if pcm.is_empty() {
             return Ok(String::new());
@@ -117,6 +146,7 @@ impl Stt {
                 context.trim(),
                 preview,
                 scores.as_deref_mut(),
+                short_context,
             )?;
             text = clean(&format!("{text} {part}"));
             // trained on one sentence per clip, edda often stops after the first
@@ -142,6 +172,7 @@ impl Stt {
         prompt: &str,
         preview: Option<&AtomicBool>,
         mut scores: Option<&mut Vec<f32>>,
+        short_context: bool,
     ) -> Result<(String, usize), String> {
         // tokens, not set_initial_prompt: whisper-rs leaks that CString on every call
         let tokens = match prompt {
@@ -160,6 +191,8 @@ impl Stt {
             // short fragments to ten tokens per second, with room for a first word.
             params.set_temperature_inc(0.0);
             params.set_max_tokens((speech.len() / (RATE as usize / 10)).max(5) as i32);
+        }
+        if short_context {
             params.set_audio_ctx(preview_context(speech.len(), self.ctx.n_audio_ctx()));
         }
         // safety: the callbacks only read the filter and the flag, which outlive this call

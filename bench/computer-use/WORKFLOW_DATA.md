@@ -94,10 +94,9 @@ Each language uses the first 120 distinct test sentence IDs. A follow-up command
 
 ## Score recognition uncertainty
 
-Rebuild the local speech example from this revision. After collecting both voice conditions, reuse the exact command WAVs to measure decoder token probabilities. Use the same backend for both conditions. This example selects CPU on the test machine.
+Rebuild the local speech example from this revision. After collecting both voice conditions, reuse the exact command WAVs to measure decoder token probabilities. Use the same backend for both conditions. This uses the helper’s default backend, which can include Vulkan on Linux even when CUDA devices are hidden.
 
 ```sh
-export CUDA_VISIBLE_DEVICES=""
 for lang in da en
 do
   for voice in piper espeak
@@ -118,3 +117,27 @@ python3 workflow_rejection.py --model small-compact small-context --split dev --
 ```
 
 The test takes screenshots of three sample documents and closes all three guests. Only then does it read the public requests into the planner. The first attempted input raises a local exception. No action reaches a desktop. The report contains aggregate counts. Use `--split test` once the candidate is fixed.
+
+## Measure the path from audio to editor
+
+Build the current speech helper, collect the fixed recordings and score them as above. The following example warms the recognizer on a development clip, reads the initial editor window before the timer, then submits a command WAV to the resident process. A change to the frame forces a new reading. Report recognition, first physical input and end of execution separately. First-input statistics exclude pauses and questions without input. The total includes those trials. The observed timings exclude capture of the command audio, model startup, opening the editor and final grading. They include decoding the file, recognizing the command, checking screen freshness and executing any actions. The live microphone path can also queue behind an unfinished dictation.
+
+```sh
+python3 workflow_trials.py --model small-context --support 0.86 --speech-floor 0.5 \
+  --suite piper-dev --audio default --resume "$W/timed.jsonl"
+python3 workflow_trials.py --summary "$W/timed.jsonl" --by lang
+```
+
+Compare with `--audio default-short` in a new results file. The shorter context covers the speech and retains at least 768 extra encoder positions, capped at the full context. It leaves the final decoder's retry and token limits unchanged. The production dictation path is unchanged. Set `--audio cpu` or `cpu-short` to explicitly disable GPU recognition. This setting is independent of the planner's device. On x86 a generic build without vector instructions can be extremely slow.
+
+For a separate optimized Linux build, first check that the host supports SSE4.2, AVX, AVX2, FMA and F16C. Use a fresh target directory to avoid reusing the generic build. Run these commands from the lab directory. Only use this binary on compatible machines.
+
+```sh
+export D=/data/eckermann/computer-use
+export CARGO_HOME="$D/cargo" CARGO_TARGET_DIR="$D/target-avx2"
+export GGML_AVX=ON GGML_AVX2=ON GGML_F16C=ON GGML_FMA=ON GGML_SSE42=ON
+nix-shell audio.nix --run 'cargo build --locked --release --manifest-path ../../src-tauri/Cargo.toml --example command_audio --jobs 6'
+python3 fetch.py speech-small
+```
+
+Use `--audio avx2-cpu` for the regular models, or `avx2-cpu-base` and `avx2-cpu-tiny` to compare the [quantized multilingual speech models](https://huggingface.co/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70fb988958b1) on CPU. The model card lists MIT. These comparisons change the command decoder only. The existing dictation, visible words and requested change stay fixed. Append `-short` to measure a shorter context. Use separate output files for each run. Avoid overlapping recognition benchmarks when measuring latency.

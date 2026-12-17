@@ -40,7 +40,7 @@ from workflow_read import caret, reread, spans, surface
 from workflow_small import ACTIONS, VOCAB, labels, tokens
 from workflow_small import decode as decode_plan
 from workflow_speech import task
-from workflow_trials import case, dialogues, grade, output, summary
+from workflow_trials import case, dialogues, grade, output, summary, trial
 from workflow_verifier import Encoder, Review, effect, mask, shape
 
 TABLE = ["ctrl+F12", "Tab", "ctrl+a", "4", "Tab", "ctrl+a", "3", "Return"]
@@ -574,11 +574,55 @@ class Training(unittest.TestCase):
             path.write_text(json.dumps(saved) + "\n")
             with output(args, rows) as (_, todo):
                 self.assertEqual(todo, rows[1:])
-            for value in (json.dumps(saved), json.dumps(dict(saved, minimum=0.5)) + "\n"):
+            for value in (
+                json.dumps(saved),
+                json.dumps(dict(saved, minimum=0.5)) + "\n",
+                json.dumps(dict(saved, audio="cpu")) + "\n",
+            ):
                 path.write_text(value)
                 with self.assertRaises(ValueError), output(args, rows):
                     pass
                 self.assertEqual(path.read_text(), value)
+
+    def test_audio_timing_uses_fresh_scores_and_includes_recognition(self):
+        args = SimpleNamespace(
+            model="small-test",
+            suite="piper-dev",
+            device="cpu",
+            threshold=0,
+            support=0.86,
+            speech_floor=0.5,
+            audio="cpu",
+            debug=False,
+        )
+        t = case("audio", dict(app="pad", doc="A", recent="B"), "undo", "stale transcript", "A")
+        t.update(index=0, lang="en", intended="Undo it", prompted="Undo it")
+        with (
+            patch("workflow_trials.editor") as desktop,
+            patch("workflow_speech.scored", return_value=dict(text="stale", scores=[0.1])),
+            patch("speech_check.listen_scored") as listen,
+            patch("workflow_trials.run") as execute,
+        ):
+            send = desktop.return_value.__enter__.return_value
+            send.side_effect = lambda **kwargs: t["expected"] if "observe" in kwargs else frame()
+            listen.return_value = ({"text": "Undo it", "scores": [0.9]}, 160)
+
+            def dispatch(send, post, instruction, recent, row, **kwargs):
+                self.assertEqual(instruction, "Undo it")
+                self.assertEqual(kwargs["prepared"][0], frame()["image"])
+                row["events"].append(dict(action=dict(op="key", key="ctrl+z"), dispatch=22))
+                return "done"
+
+            execute.side_effect = dispatch
+            result = trial(t, args, None, None, Mock(return_value=[]), audio=Mock())
+            self.assertTrue(result["success"])
+            self.assertEqual(result["events"][0]["dispatch"], 182)
+            self.assertFalse(result["misheard"])
+            listen.return_value = ({"text": "Undo", "scores": [0.2]}, 160)
+            result = trial(t, args, None, None, Mock(return_value=[]), audio=Mock())
+            self.assertEqual(result["reason"], "uncertain speech")
+            self.assertTrue(result["misheard"])
+            execute.assert_called_once()
 
     def test_detect_corrupt_timing_assets(self):
         with TemporaryDirectory() as d:

@@ -9,6 +9,7 @@ import sys
 import time
 from collections import Counter
 from contextlib import closing, contextmanager
+from itertools import groupby
 from pathlib import Path
 
 from document_control import execute
@@ -291,7 +292,7 @@ def grade(row, t, actual):
     )
 
 
-def trial(t, args, post, planner, reader, verifier=None):
+def trial(t, args, post, planner, reader, verifier=None, audio=None):
     spec = t["spec"]
     row = dict(
         tag=t["tag"],
@@ -313,20 +314,33 @@ def trial(t, args, post, planner, reader, verifier=None):
         lang = t["lang"]
         path = AUDIO / (("piper-" if args.suite.startswith("piper") else "") + lang)
         data = scored(path, t["index"])
-        t = dict(
-            t,
-            request=data["text"],
-            misheard=norm(t["intended"]) != norm(data["text"]),
-            disagreement=norm(data["text"]) != norm(t["prompted"]),
-            miss=not spec["recent"].strip() or not data["text"].strip(),
-        )
-        row.update(speech_floor=args.speech_floor, score=minimum_score(data))
-    if args.suite.startswith(("voice", "piper")):
-        row.update(lang=t["lang"], disagreement=t["disagreement"], misheard=t["misheard"])
-        if t["miss"]:
-            return dict(row, ms=0, outcome="error", error="missing speech")
     with editor(spec) as send:
+        prepared = None
+        if audio:
+            from reading import decode
+            from speech_check import listen_scored
+
+            frame = send(width=1920)
+            prepared = frame["image"], reader(decode(frame))
         start = time.monotonic()
+        if audio:
+            data, elapsed = listen_scored(audio, path / f"{t['index']:04}.wav")
+            row.update(audio=args.audio, recognition_ms=elapsed)
+        if args.speech_floor is not None:
+            t = dict(
+                t,
+                request=data["text"],
+                misheard=norm(t["intended"]) != norm(data["text"]),
+                disagreement=norm(data["text"]) != norm(t["prompted"]),
+                miss=not spec["recent"].strip() or not data["text"].strip(),
+            )
+            row.update(speech_floor=args.speech_floor, score=minimum_score(data))
+        if args.suite.startswith(("voice", "piper")):
+            row.update(lang=t["lang"], disagreement=t["disagreement"], misheard=t["misheard"])
+            if t["miss"]:
+                return dict(
+                    row, ms=row.get("recognition_ms", 0), outcome="error", error="missing speech"
+                )
         try:
             if args.speech_floor is not None and row["score"] < args.speech_floor:
                 row.update(outcome="paused", reason="uncertain speech")
@@ -346,6 +360,7 @@ def trial(t, args, post, planner, reader, verifier=None):
                     row,
                     reader=reader,
                     verifier=verifier,
+                    prepared=prepared,
                     **kwargs,
                 )
                 if "answer" in t:
@@ -374,12 +389,17 @@ def trial(t, args, post, planner, reader, verifier=None):
             sp.SubprocessError,
         ) as err:
             row.update(outcome="error", error=str(err)[:160])
-        if planner is not None:
+        if audio:
+            for event in row["events"]:
+                event["dispatch"] += row["recognition_ms"]
+        if planner is not None and "plan" in row:
             row["confidence"] = planner.confidence
         row["ms"] = round(1000 * (time.monotonic() - start))
         try:
             actual = send(observe=spec["app"])
             grade(row, t, actual)
+            if "misheard" in row and row["wrong"]:
+                row["case_only"] = actual["doc"].casefold() == t["expected"]["doc"].casefold()
             if "answer" in t:
                 if not row.get("asked"):
                     row["success"] = False
@@ -406,10 +426,11 @@ def summary(paths, by=None):
             r.get("threshold", 0),
             r.get("minimum", 0),
             r.get("speech_floor", -1),
+            r.get("audio", "cached"),
         )
 
     for config in sorted({settings(r) for r in rows}):
-        suite, model, device, threshold, minimum, floor = config
+        suite, model, device, threshold, minimum, floor, audio = config
         group = [r for r in rows if settings(r) == config]
         expected = Counter(t["tag"] for t in SUITES[suite]())
         if Counter(r["tag"] for r in group) != expected or max(expected.values()) != 1:
@@ -430,6 +451,7 @@ def summary(paths, by=None):
                 minimum,
                 "speech",
                 floor,
+                audio,
                 key or "TOTAL",
                 len(subset),
                 "pass",
@@ -454,6 +476,8 @@ def summary(paths, by=None):
                 ),
                 "total",
                 times(r["ms"] for r in subset),
+                "recognition",
+                times(r["recognition_ms"] for r in subset if "recognition_ms" in r),
             )
 
 
@@ -482,11 +506,38 @@ def output(args, tasks):
                 or row["threshold"] != args.threshold
                 or row["minimum"] != args.support
                 or row.get("speech_floor") != args.speech_floor
+                or row.get("audio") != getattr(args, "audio", None)
             ):
                 raise ValueError("Prior results do not match this run")
             skip += 1
         file.seek(0, os.SEEK_END)
         yield file, tasks[skip:]
+
+
+def evaluate(tasks, args, file, post, planner, reader, verifier):
+    def record(t, proc=None):
+        row = trial(t, args, post, planner, reader, verifier, proc)
+        print(json.dumps(row, ensure_ascii=False), file=file, flush=True)
+
+    if not args.audio:
+        for t in tasks:
+            record(t)
+        return
+    from speech_check import listen_scored
+    from workflow_speech import AUDIO, recognizer
+
+    for lang, group in groupby(tasks, key=lambda t: t["lang"]):
+        with recognizer(
+            lang,
+            cpu="cpu" in args.audio,
+            short=args.audio.endswith("-short"),
+            avx2=args.audio.startswith("avx2-"),
+            size=next((k for k in ("base", "tiny") if k in args.audio.split("-")), None),
+        ) as proc:
+            # Warm the resident decoder with a development clip outside the timer.
+            listen_scored(proc, AUDIO / lang / "0000.wav")
+            for t in group:
+                record(t, proc)
 
 
 if __name__ == "__main__":
@@ -499,6 +550,15 @@ if __name__ == "__main__":
         help="Use rescored speech and pause below this token probability",
     )
     p.add_argument("--support", type=float, default=0.0)
+    p.add_argument(
+        "--audio",
+        choices=tuple(
+            backend + suffix
+            for backend in ("cpu", "default", "avx2-cpu", "avx2-cpu-tiny", "avx2-cpu-base")
+            for suffix in ("", "-short")
+        ),
+        help="Time fresh recognition from WAV with the screen already read",
+    )
     p.add_argument("--threshold", type=float, default=0.0)
     p.add_argument("--device", default="CUDA0")
     p.add_argument("--shard", type=int, default=0)
@@ -525,6 +585,8 @@ if __name__ == "__main__":
             p.error("Use a speech floor from zero to one with a recorded command suite")
         if not 0 <= args.shard < args.shards:
             p.error("invalid shard")
+        if args.audio and (args.speech_floor is None or not args.model.startswith("small-")):
+            p.error("Fresh audio requires a small policy, spoken suite and explicit speech floor")
         if args.suite in ("frozen", "voice", "voice-text", "piper") and args.debug:
             p.error("Choose the development suite for debugging")
         if args.model.startswith("small-"):
@@ -541,9 +603,4 @@ if __name__ == "__main__":
             closing(reader_class()) as reader,
         ):
             verifier = review(args.support, planner)
-            for t in remaining:
-                print(
-                    json.dumps(trial(t, args, post, planner, reader, verifier), ensure_ascii=False),
-                    file=file,
-                    flush=True,
-                )
+            evaluate(remaining, args, file, post, planner, reader, verifier)

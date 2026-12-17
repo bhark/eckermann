@@ -61,16 +61,24 @@ def recordings(lang, count):
 
 
 @contextmanager
-def recognizer(lang):
+def recognizer(lang, *, cpu=False, short=False, avx2=False, size=None):
     models = ROOT / "models"
     name = "edda-v0.2" if lang == "da" else "large-v3-turbo"
+    if size is not None:
+        if not cpu or size not in ("base", "tiny"):
+            raise ValueError("Expected a small CPU speech model")
+        name = size
     cmd = [
-        ROOT / "target/release/examples/command_audio",
+        ROOT / ("target-avx2" if avx2 else "target") / "release/examples/command_audio",
         lang,
         models / f"ggml-{name}-q8_0.bin",
         models / "ggml-silero-v6.2.0.bin",
         "--stream",
     ]
+    if cpu:
+        cmd.append("--cpu")
+    if short:
+        cmd.append("--short-context")
     with sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, text=True) as proc:
         try:
             if json.loads(proc.stdout.readline())["kind"] != "ready":

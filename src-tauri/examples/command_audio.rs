@@ -1,15 +1,16 @@
 //! Transcribe a spoken instruction without applying dictation edits.
-//! command_audio da|en MODEL.bin VAD.bin FILE.wav|--mic|--stream
+//! command_audio da|en MODEL.bin VAD.bin FILE.wav|--mic|--stream [--cpu] [--short-context]
 #[path = "common/wav.rs"]
 mod wav;
 
 use eckermann_lib::{audio::Recorder, lang::Language, stt::Stt};
 use std::io;
 use std::path::Path;
+use whisper_rs::DtwModelPreset;
 
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [lang, model, vad, input] = args.as_slice() else {
+    let [lang, model, vad, input, flags @ ..] = args.as_slice() else {
         return Err("expected da|en MODEL VAD WAV|--mic|--stream".into());
     };
     let profile = match lang.as_str() {
@@ -18,9 +19,26 @@ fn main() -> Result<(), String> {
         _ => return Err("unknown language".into()),
     }
     .profile();
-    let mut stt = Stt::load(Path::new(model), Path::new(vad), profile)?;
+    if flags.iter().any(|f| f != "--cpu" && f != "--short-context") {
+        return Err("unknown speech option".into());
+    }
+    let short = flags.iter().any(|f| f == "--short-context");
+    if short && input != "--stream" {
+        return Err("short context is only available for streamed commands".into());
+    }
+    let model = Path::new(model);
+    let mut stt = if flags.iter().any(|f| f == "--cpu") {
+        let preset = match model.file_name().and_then(|s| s.to_str()) {
+            Some("ggml-tiny-q8_0.bin") => DtwModelPreset::Tiny,
+            Some("ggml-base-q8_0.bin") => DtwModelPreset::Base,
+            _ => DtwModelPreset::LargeV3Turbo,
+        };
+        Stt::load_cpu(model, Path::new(vad), profile, preset)?
+    } else {
+        Stt::load(model, Path::new(vad), profile)?
+    };
     if input == "--stream" {
-        return stream(stt, Path::new(vad));
+        return stream(stt, Path::new(vad), short);
     }
     let samples = if input == "--mic" {
         let recorder = Recorder::new(|_| {});
@@ -43,7 +61,7 @@ fn main() -> Result<(), String> {
 
 /// Keep capture independent of recognition. Key edges split the audio before
 /// the hold duration is known, so a quick speaker never loses the first word.
-fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
+fn stream(mut stt: Stt, vad: &Path, short: bool) -> Result<(), String> {
     use eckermann_lib::stt::Vad;
     use std::sync::{
         Arc,
@@ -85,7 +103,7 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
         } in readings
         {
             let words = if compare {
-                match stt.transcribe_scored(&pcm, "") {
+                match stt.transcribe_command(&pcm, "", short) {
                     Ok((first, scores)) => {
                         let alternative = stt.transcribe(&pcm, &context).unwrap_or_default();
                         println!(
@@ -102,7 +120,7 @@ fn stream(mut stt: Stt, vad: &Path) -> Result<(), String> {
                 }
                 stt.preview(&pcm, "", &abort).map(|s| (s, Vec::new()))
             } else if kind == "command" {
-                stt.transcribe_scored(&pcm, &context)
+                stt.transcribe_command(&pcm, &context, short)
             } else {
                 stt.transcribe(&pcm, &context).map(|s| (s, Vec::new()))
             };

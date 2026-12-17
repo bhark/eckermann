@@ -1,4 +1,12 @@
 {
+  "speech-small": {
+    "repo": "ggerganov/whisper.cpp",
+    "rev": "5359861c739e955e79d9a303bcbc70fb988958b1",
+    "files": {
+      "ggml-base-q8_0.bin": "c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9",
+      "ggml-tiny-q8_0.bin": "c2085835d3f50733e2ff6e4b41ae8a2b8d8110461e18821b09a15c40c42d1cca"
+    }
+  },
   "tiny": {
     "repo": "mradermacher/Holo-3.1-0.8B-GGUF",
     "rev": "a78bdf3064781ab564fcc7e189bd49765809820b",
