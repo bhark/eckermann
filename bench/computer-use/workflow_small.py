@@ -103,7 +103,7 @@ def decode(outputs, words):
 
 
 class Small:
-    def __init__(self, name, threshold=0.0):
+    def __init__(self, name, threshold=0.0, *, folder=WORK, language=None):
         import onnxruntime as rt
 
         if not re.fullmatch(r"small-[a-zA-Z0-9-]+", name):
@@ -114,13 +114,13 @@ class Small:
         opts.intra_op_num_threads = 1
         opts.inter_op_num_threads = 1
         self.session = rt.InferenceSession(
-            str(WORK / (name + ".onnx")), opts, providers=["CPUExecutionProvider"]
+            str(folder / (name + ".onnx")), opts, providers=["CPUExecutionProvider"]
         )
         self.encoder = None
         if len(self.session.get_inputs()) == 2:
-            from workflow_verifier import Encoder
+            from workflow_verifier import Encoder, inference_path
 
-            self.encoder = Encoder()
+            self.encoder = Encoder(path=language or inference_path())
         self.threshold = threshold
         self.confidence = None
 

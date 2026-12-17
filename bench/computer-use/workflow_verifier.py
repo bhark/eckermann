@@ -22,6 +22,15 @@ def shape(steps):
     )
 
 
+def effect(signature):
+    # Different layouts can require different gestures for the same request.
+    # This scores the language only. The controller checks each physical plan.
+    keys = signature.split("|")
+    if "ctrl+F12" in keys and "ctrl+1" in keys and keys.count("Return") == 2:
+        return "split-heading-table"
+    return signature
+
+
 def mask(request, steps):
     """Use consistent placeholders so exchanging the original and new text changes the evidence."""
     values = {}
@@ -52,18 +61,25 @@ def mask(request, steps):
 
 
 class Encoder:
-    def __init__(self, threads=1):
+    def __init__(self, threads=1, *, path=None):
         import onnxruntime as rt
         from tokenizers import Tokenizer
 
-        path = ROOT / "models/multilingual"
-        self.tok = Tokenizer.from_file(str(path / "tokenizer.json"))
+        path = path or ROOT / "models/multilingual"
+        self.table = None
+        if (path / "encoder.onnx").is_file():
+            from workflow_light import Pieces
+
+            self.tok = Pieces(path)
+            self.table = np.load(path / "embeddings.npy", allow_pickle=False, mmap_mode="r")
+            network = path / "encoder.onnx"
+        else:
+            self.tok = Tokenizer.from_file(str(path / "tokenizer.json"))
+            network = path / "onnx/model_qint8_arm64.onnx"
         opts = rt.SessionOptions()
         opts.intra_op_num_threads = threads
         opts.inter_op_num_threads = 1
-        self.session = rt.InferenceSession(
-            str(path / "onnx/model_qint8_arm64.onnx"), opts, providers=["CPUExecutionProvider"]
-        )
+        self.session = rt.InferenceSession(str(network), opts, providers=["CPUExecutionProvider"])
 
     def hidden(self, items):
         encoded = [self.tok.encode(s) for s in items]
@@ -78,9 +94,10 @@ class Encoder:
         for i, row in enumerate(ids):
             inp[i, : len(row)] = row
             valid[i, : len(row)] = 1
-        out = self.session.run(
-            None, dict(input_ids=inp, attention_mask=valid, token_type_ids=np.zeros_like(inp))
-        )[0]
+        inputs = dict(input_ids=inp, attention_mask=valid, token_type_ids=np.zeros_like(inp))
+        if self.table is not None:
+            inputs["/embeddings/word_embeddings/Gather_output_0_quantized"] = self.table[inp]
+        out = self.session.run(None, inputs)[0]
         return encoded, out, valid
 
     def __call__(self, items):
@@ -89,15 +106,21 @@ class Encoder:
         return vector / np.linalg.norm(vector, axis=1, keepdims=True).clip(min=1e-8)
 
 
+def inference_path():
+    root = ROOT / "models/multilingual"
+    return root / "mapped" if (root / "mapped/encoder.onnx").is_file() else root
+
+
 class Verifier:
-    def __init__(self, name, encoder=None):
+    def __init__(self, name, encoder=None, *, folder=WORK):
         if not re.fullmatch(r"[a-z0-9-]+", name):
             raise ValueError("invalid verifier")
-        with np.load(WORK / (name + ".npz"), allow_pickle=False) as data:
+        with np.load(folder / (name + ".npz"), allow_pickle=False) as data:
             self.classes = data["classes"].tolist()
             self.vectors = data["vectors"].astype(np.float32)
             self.labels = data["labels"]
-        self.encoder = encoder or Encoder()
+        self.effects = [effect(name) for name in self.classes]
+        self.encoder = encoder or Encoder(path=inference_path())
 
     def assess(self, request, steps):
         start = time.monotonic()
@@ -111,7 +134,7 @@ class Verifier:
             return result
         # A single query should not fan out into a threaded BLAS worker pool.
         scores = np.einsum("ij,j->i", self.vectors, v)
-        same = self.labels == label
+        same = np.asarray([e == self.effects[label] for e in self.effects])[self.labels]
         return dict(
             support=round(float(scores[same].max()), 5),
             alternative=round(float(scores[~same].max()), 5),
@@ -122,11 +145,11 @@ class Verifier:
 class Review:
     """Veto poorly supported edits. Never replace a proposed plan with the closest example."""
 
-    def __init__(self, minimum, name="support", encoder=None):
+    def __init__(self, minimum, name="support", encoder=None, *, folder=WORK):
         if not 0 < minimum <= 1:
             raise ValueError("invalid support threshold")
         self.minimum = minimum
-        self.verifier = Verifier(name, encoder)
+        self.verifier = Verifier(name, encoder, folder=folder)
 
     def __call__(self, request, steps, row):
         detail = self.verifier.assess(request, steps)
