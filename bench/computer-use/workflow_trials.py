@@ -54,6 +54,15 @@ def holdout():
             )
 
 
+def boundaries():
+    from workflow_boundaries import examples
+
+    for tag, zoom, doc, req, expected, selection in examples():
+        for app in ("pad", "geany"):
+            spec = dict(app=app, doc=doc, recent="", zoom=zoom)
+            yield case(f"{tag}-{app}", spec, tag.split("-")[0], req, expected, selection)
+
+
 def development():
     for index in (2, 7, 10, 16):
         spec = page(index, dev=True)
@@ -241,6 +250,7 @@ def speech_cases(spoken, final=False, voice="espeak"):
 
 
 SUITES = {
+    "boundaries": boundaries,
     "challenge": challenge,
     "corrections": corrections,
     "sections": sections,
