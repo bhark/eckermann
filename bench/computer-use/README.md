@@ -18,6 +18,13 @@ With F2 assigned, tap F2 to dictate. Tap Shift+F2 to switch to a command, or to 
 
 The preview uses End and Shift+Home to read the current line through the Wayland primary selection. It changes that selection and moves the caret. It needs an editor that publishes selected text. The local planner receives the command, line and matching recent dictation. It can propose one selection, one literal replacement or removal of the exact last dictation. The app checks focus and selected text before editing. The same window can contain multiple tabs or fields, so stay in the target field until the overlay clears. Use a disposable document for testing. The screenshot and multi-step controls below remain confined to the lab.
 
+If F2 opens the microphone briefly and the process exits, check the app log for `ErrorOutOfDeviceMemory`. The speech model loads on first use. On a dual-GPU NixOS machine with an Intel integrated GPU, the following launch settings keep the preview off a busy discrete GPU. Check that the Intel driver file exists and use these variables only for the preview process.
+
+```sh
+VK_DRIVER_FILES=/run/opengl-driver/share/vulkan/icd.d/intel_icd.x86_64.json \
+GGML_VK_ALLOW_SYSMEM_FALLBACK=1 /data/eckermann/computer-use/target/release/eckermann
+```
+
 ## Start here
 
 Use Linux with Nix, user namespaces, Python 3.11+, curl, a writable `/data/eckermann/computer-use` and a multimodal `llama-server` on PATH. The test machine used llama.cpp build 12977, commit `1579b02`. The decision modes need its `/v1/systemone` endpoint. Check available backends with `llama-server --list-devices`. The default GPU is CUDA0 and uses nvidia-smi for memory readings. Pass `--device cpu` for eight CPU threads and a CPU vision encoder.

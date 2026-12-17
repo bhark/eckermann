@@ -131,6 +131,14 @@ fn run() {
             ui_language
         ])
         .setup(|app| {
+            // GDK uses -1 for an unknown DPI. WebKitGTK can turn it into a
+            // negative devicePixelRatio and give the overlay a zero-size canvas.
+            #[cfg(target_os = "linux")]
+            if let Some(screen) = gtk::gdk::Screen::default()
+                && screen.resolution() <= 0.0
+            {
+                screen.set_resolution(96.0);
+            }
             let settings_path = app.path().app_config_dir()?.join("settings.json");
             let settings = settings::load(&settings_path);
             let handle = app.handle().clone();
