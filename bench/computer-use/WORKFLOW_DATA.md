@@ -1,0 +1,65 @@
+# Data for spoken editing experiments
+
+The lab combines distinct kinds of evidence. A human demonstrating a desktop task gives an example of a possible next action. A checked application run tells us whether an edit actually worked. A recording of someone reading a sentence tests dictation. None of the imported data pairs human-spoken editing commands with verified desktop outcomes.
+
+All paths below are relative to `bench/computer-use`. Use the Linux environment in [the lab guide](README.md) and the Python training environment in [the training guide](LEARNING.md). All source data, derived examples, recordings, scores and model artifacts stay under `/data/eckermann/computer-use`. Use a private, fresh data directory for a new experiment. Collection reuses existing records, including previously generated voices. Do not mix data from different revisions in the same directory.
+
+## Provenance
+
+| Source | Use | Attribution and terms at the pinned revision |
+| --- | --- | --- |
+| [ServiceNow VideoCUA](https://huggingface.co/datasets/ServiceNow/VideoCUA/tree/6ecc530df848f916bf0d195c66823ef8363abb93) | Pre-action frames in Writer, Gedit and ONLYOFFICE Document Editor | The [dataset card](https://huggingface.co/datasets/ServiceNow/VideoCUA/blob/6ecc530df848f916bf0d195c66823ef8363abb93/README.md) declares MIT. Its separate license link was missing at this revision. |
+| [xlangai AgentNet](https://huggingface.co/datasets/xlangai/AgentNet/tree/d76ee50a63fad81cfdbe576416757d7c2091ed50) | Annotated screenshots from Ubuntu and the combined Windows/Mac archive, plus unrelated training requests for rejection tests | [MIT, The OpenCUA Authors](https://huggingface.co/datasets/xlangai/AgentNet/blob/d76ee50a63fad81cfdbe576416757d7c2091ed50/LICENSE.txt) |
+| [Danish Foundation Models, Danish Dynaword](https://huggingface.co/datasets/danish-foundation-models/danish-dynaword/blob/01d4b48cec5dca1fb2bf9238b95284604b340b59/README.md) | 6,000 passages each from municipal committee records, Danish speeches and TV2 Nord news | The dataset lists these three components as CC0. Other components have different terms. |
+| [Google FLEURS](https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd) | English and Danish training transcripts for long insertions, test read speech for evaluation | [CC BY 4.0](https://huggingface.co/datasets/google/fleurs/blob/70bb2e84b976b7e960aa89f1c648e09c59f894dd/README.md), FLEURS by Conneau and colleagues. The lab selects, filters, transcribes and embeds excerpts in generated documents. |
+| [Piper voices](https://huggingface.co/rhasspy/piper-voices/tree/614fc090ceb399b07c52e6c9e4c8cc6523a44b9f) | Optional synthetic follow-up speech | See the individual model cards downloaded with the medium Danish talesyntese and US English lessac voices. |
+
+Review the original terms before redistributing any derived material. Public screens, logs and transcripts may contain identifying information. Pattern filters reduce exposure but do not anonymize the data. Keep the local material private. No imported program or recorded gesture is executed. Corpus commands enter training as data. The live desktop collector dispatches its own bounded demonstrations in disposable guests.
+
+## Import
+
+```sh
+umask 077
+export D=/data/eckermann/computer-use
+export W=$D/workflows
+python3 workflow_sources.py
+nix-shell sources.nix --run 'python3 workflow_text.py'
+nix-shell sources.nix --run 'python3 workflow_video.py --workers 4'
+nix-shell shell.nix
+python3 workflow_agentnet.py --tasks 128 --per-task 5 --workers 3
+python3 workflow_video.py --summary
+```
+
+`workflow_sources.py` accepts individual local filenames to limit downloads. It checks lengths and SHA-256 digests and can reuse the lab's existing verified Danish test files. The AgentNet importer also fetches byte ranges from pinned multipart ZIPs. It validates response ranges, size limits, local headers and CRCs. It accepts a small subset of literal annotations, parsed as syntax without evaluation. The archive name alone cannot identify how many demonstrations used macOS.
+
+The VideoCUA reader samples approximately 150 ms before an annotated input. Filtering and timing can leave gaps in a trajectory. Keep equivalent instructions, including variants that differ only by digits or punctuation, in one partition. The validation recordings test next-action agreement. Different valid ways to complete a task can score as misses. Near-duplicate tasks and visually similar screens can still occur across partitions.
+
+## Collect and check generated demonstrations
+
+```sh
+python3 workflow_collect.py --pages 2100 --workers 6
+python3 workflow_recent.py --count 1200 --workers 4
+python3 workflow_writer.py --count 1200 --workers 3
+python3 workflow_refresh.py --pages 2100 --recent 1200 --rich 1200
+python3 workflow_data.py --pages 2100 --recent 1200 --rich 1200 --refreshed
+python3 workflow_recent.py --dictated --count 2000 --workers 5
+```
+
+The plain-text collector checks the whole document and exact selection. The Writer collector saves a real ODT and checks its paragraphs, heading levels and table dimensions. A Writer action sequence can have several equivalent generated requests. No-input examples have an intended policy label. The extra phrasings, simulated transcripts and counterfactuals are synthetic. Counts of requests, desktop runs and human demonstrations measure different things.
+
+The refresh pass reads screenshots again with the same screen reader used at inference. The loader rejects stale readings. The long-dictation collector uses that reader directly. It groups English and Danish translations of the same FLEURS sentence by source ID and excludes test IDs. It uses the original training transcript as the inserted text. Validation holds out whole source documents where available, otherwise whole screens by index. The development suite uses separate generated documents and partly shared language templates.
+
+## Recorded-speech checks
+
+Build the speech example and fetch the speech models as described in [the lab guide](README.md). Generate both synthetic command sets in order. The second pass reuses the first pass's human dictations and editing requests.
+
+```sh
+python3 fetch.py voices
+for lang in en da
+do
+  python3 workflow_speech.py --lang "$lang" --count 120
+  nix-shell voices.nix --run "python3 workflow_speech.py --lang $lang --voice piper --count 120"
+done
+```
+
+Each language uses the first 120 distinct test sentence IDs. A follow-up command targets the actual transcript, preserving the original recognition errors. eSpeak NG and Piper each synthesize the same command. Report dictation word error rate, exact normalized command transcription, and application success separately. The first 40 utterances per language are development data. Use the other 80 for final comparisons. No microphone, live mode switch or human-spoken command is measured by this test. Speech synthesis and recognition can vary between runs.

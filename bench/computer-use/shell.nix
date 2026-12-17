@@ -6,6 +6,6 @@ pkgs.mkShell {
   packages = with pkgs; [
     bubblewrap xvfb-run xauth xdotool xclip openbox
     libreoffice firefox mousepad pcmanfm geany dbus espeak-ng sox tesseract
-    (python3.withPackages (p: [ p.pillow p.python-xlib p.odfpy p.psutil p.tkinter p.tesserocr ]))
+    (python3.withPackages (p: [ p.pillow p.python-xlib p.odfpy p.psutil p.tkinter p.tesserocr p.numpy p.onnxruntime p.tokenizers ]))
   ];
 }

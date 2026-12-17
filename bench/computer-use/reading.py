@@ -54,12 +54,10 @@ TSV = "level page_num block_num par_num line_num word_num left top width height 
 class Reader:
     """One local OCR instance per command worker. Do not retain frame buffers."""
 
-    def __init__(self):
+    def __init__(self, lang="eng+dan"):
         import tesserocr
 
-        self.api = tesserocr.PyTessBaseAPI(
-            path=os.environ["TESSDATA_PREFIX"], lang="eng+dan", psm=6
-        )
+        self.api = tesserocr.PyTessBaseAPI(path=os.environ["TESSDATA_PREFIX"], lang=lang, psm=6)
 
     def __call__(self, image, bounds=None, *, single_line=False):
         left, top, right, bottom = bounds or region(image)

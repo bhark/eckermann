@@ -322,6 +322,71 @@ def observe(app):
     return dict(doc=Path("letter.txt").read_text().removesuffix("\n"), selection=selection)
 
 
+def example_trace(req):
+    """Collection only. Reset the editor, do physical inputs and grade the whole result."""
+
+    def hit(combo):
+        run("xdotool", "key", "--delay", "5", combo)
+        time.sleep(0.015)
+
+    def put(text):
+        clipboard(text, 0.016)
+        hit("ctrl+v")
+
+    def get():
+        clipboard("__empty_selection__", 0.015)
+        hit("ctrl+c")
+        return sp.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=2).decode()
+
+    hit("ctrl+a")
+    put(req["doc"])
+    if req.get("recent"):
+        put(req["recent"])
+    hit("ctrl+End")
+    for combo in req.get("setup", []):
+        hit(combo)
+    if req.get("capture"):
+        time.sleep(0.045)
+        return frame(1920)
+    for pos, actn in enumerate(req["actions"]):
+        op = actn["op"]
+        if op == "double":
+            if pos:
+                time.sleep(0.14)
+            run(
+                "xdotool",
+                "mousemove",
+                str(actn["x"]),
+                str(actn["y"]),
+                "click",
+                "--repeat",
+                "2",
+                "--delay",
+                "20",
+                "1",
+            )
+            time.sleep(0.02)
+        elif op == "key":
+            hit(actn["key"])
+        elif op == "type":
+            put(actn["text"])
+        elif op == "drag":
+            run("xdotool", "mousemove", str(actn["x"]), str(actn["y"]), "mousedown", "1")
+            try:
+                for step in (0.25, 0.65, 1):
+                    xx = round(actn["x"] + (actn["x2"] - actn["x"]) * step)
+                    run("xdotool", "mousemove", str(xx), str(actn["y2"]))
+                    time.sleep(0.013)
+            finally:
+                run("xdotool", "mouseup", "1")
+            time.sleep(0.02)
+        else:
+            raise ValueError(op)
+    selection = get()
+    hit("ctrl+a")
+    return dict(selection=selection, doc=get())
+
+
 def proof(request):
     """Verify a demonstrated double click and an optional literal insertion."""
 
@@ -372,6 +437,9 @@ if __name__ == "__main__":
             req = json.loads(line)
             if "init" in req:
                 start(req["init"])
+            elif "example_trace" in req:
+                print(json.dumps(example_trace(req["example_trace"])), flush=True)
+                continue
             elif "proof" in req:
                 print(json.dumps(proof(req["proof"])), flush=True)
                 continue

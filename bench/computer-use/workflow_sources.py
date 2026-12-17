@@ -17,7 +17,44 @@ SOURCES = WORK / "sources"
 VIDEO = "ServiceNow/VideoCUA", "6ecc530df848f916bf0d195c66823ef8363abb93"
 AGENT = "xlangai/AgentNet", "d76ee50a63fad81cfdbe576416757d7c2091ed50"
 DANISH = "danish-foundation-models/danish-dynaword", "01d4b48cec5dca1fb2bf9238b95284604b340b59"
+SPEECH = "google/fleurs", "70bb2e84b976b7e960aa89f1c648e09c59f894dd"
 FILES = {
+    "fleurs-train-da.tsv": (
+        *SPEECH,
+        "data/da_dk/train.tsv",
+        1350983,
+        "770ba4a3e6a528f6b783d3f17c9f504f1c4f85d3c391da70c36b7092474a24b1",
+    ),
+    "fleurs-train-en.tsv": (
+        *SPEECH,
+        "data/en_us/train.tsv",
+        1414907,
+        "3ccfc83672cc03a835143e325abb38b4163e3a21725bc1a7d1165bc309b95852",
+    ),
+    "fleurs-da.tsv": (
+        *SPEECH,
+        "data/da_dk/test.tsv",
+        542644,
+        "84f731c8393f1ea0bcabee26ba6a9a797ec331b8ab4144054a2722955df803b6",
+    ),
+    "fleurs-da.tar.gz": (
+        *SPEECH,
+        "data/da_dk/audio/test.tar.gz",
+        520839098,
+        "2b49ad7a59ea8066f5b719ecc9c3e111fe00a9260ce8f0a0e62c52b7fb6f8456",
+    ),
+    "fleurs-en.tsv": (
+        *SPEECH,
+        "data/en_us/test.tsv",
+        367864,
+        "74c046239374deeb60fa63f258f907388093a32bcaa3140965f70ef05c79f7ca",
+    ),
+    "fleurs-en.tar.gz": (
+        *SPEECH,
+        "data/en_us/audio/test.tar.gz",
+        289851356,
+        "d9c2e37b41aacd41bc283554a0a82b5476b36887049774ecb2819dcaaa55a356",
+    ),
     "agentnet-license.txt": (
         *AGENT,
         "LICENSE.txt",
@@ -98,6 +135,13 @@ def verify(path: Path, size: int, sha: str):
 def fetch(name):
     repo, revision, remote, size, sha = FILES[name]
     dest = SOURCES / name
+    prior = {
+        "fleurs-da.tar.gz": ROOT.parent / "live-dictation" / "fleurs-da-test.tar.gz",
+        "fleurs-da.tsv": ROOT / "da-test.tsv",
+    }.get(name)
+    if prior and prior.exists() and not dest.exists():
+        verify(prior, size, sha)
+        dest.symlink_to(prior)
     if dest.exists():
         verify(dest, size, sha)
     else:

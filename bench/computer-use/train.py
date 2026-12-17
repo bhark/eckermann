@@ -35,13 +35,15 @@ def rows(count):
             )
 
 
-def batch(processor, group, pages=False):
+def batch(processor, group, pages=False, resolution=(448, 256)):
     texts = []
     images = []
     sizes = []
-    for path, prompt, answer in group:
+    for path, prompt, answer, *custom in group:
         conversation = messages(dict(type="image"), prompt)
-        if pages:
+        if custom:
+            conversation[0]["content"] = custom[0]
+        elif pages:
             from page_policy import SYSTEM
 
             conversation[0]["content"] = SYSTEM
@@ -54,7 +56,8 @@ def batch(processor, group, pages=False):
         suffix = answer + "<|im_end|>"
         sizes.append(len(processor.tokenizer.encode(suffix, add_special_tokens=False)))
         texts.append(prefix + suffix)
-        images.append(Image.open(path).convert("RGB").resize((448, 256)))
+        with Image.open(path) as image:
+            images.append(image.convert("RGB").resize(resolution))
     inputs = processor(images=images, text=texts, padding=True, return_tensors="pt").to("cuda")
     inputs["pixel_values"] = inputs.pixel_values.bfloat16()
     target = inputs.input_ids[:, -max(sizes) :].clone()
@@ -203,13 +206,58 @@ def train(count, epochs, size, mixed, intentions=False, pages=False, extend=Fals
     if not data and not extend:
         raise ValueError("No verified examples")
     print("examples", count - 2000 if extend else len(data), flush=True)
+    name = (
+        f"pages-{count}" if pages else "intent" if intentions else "mixed" if mixed else str(count)
+    )
+
+    def extension():
+        return chunks(page_rows(count, skip=2000, wait=True), rng)
+
+    fit(
+        model,
+        processor,
+        optimizer,
+        data,
+        rng,
+        name,
+        epochs,
+        size,
+        pages=pages,
+        extension=extension if extend else None,
+    )
+
+
+def fit(
+    model,
+    processor,
+    optimizer,
+    data,
+    rng,
+    name,
+    epochs,
+    size,
+    *,
+    pages=False,
+    extension=None,
+    resolution=(448, 256),
+    skip=0,
+    checkpoint=None,
+):
     start = time.monotonic()
+    seen = 0
     for epoch in range(epochs):
         rng.shuffle(data)
-        stream = chunks(page_rows(count, skip=2000, wait=True), rng) if extend else iter(data)
+        stream = extension() if extension else iter(data)
         i = 0
         while group := list(islice(stream, size)):
-            inputs, target = batch(processor, group, pages)
+            if seen < skip:
+                offset = min(skip - seen, len(group))
+                seen += offset
+                i += offset
+                group = group[offset:]
+                if not group:
+                    continue
+            inputs, target = batch(processor, group, pages, resolution)
             optimizer.zero_grad(set_to_none=True)
             out = model(**inputs, use_cache=False, logits_to_keep=target.size(1) + 1)
             logits = out.logits[:, :-1].float()
@@ -229,15 +277,9 @@ def train(count, epochs, size, mixed, intentions=False, pages=False, extend=Fals
                     flush=True,
                 )
             i += len(group)
-        name = (
-            f"pages-{count}"
-            if pages
-            else "intent"
-            if intentions
-            else "mixed"
-            if mixed
-            else str(count)
-        )
+            seen += len(group)
+            if checkpoint:
+                checkpoint(seen)
         model.save_pretrained(ROOT / f"policy-{name}-{epoch + 1}")
 
 
