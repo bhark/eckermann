@@ -1,5 +1,7 @@
 # Spoken computer control lab
 
+**Current status.** [General desktop control](CONTROL.md) remains unreliable in disposable desktops. The [Niri preview](#niri-desktop-preview) is a separate, narrow editor. Its results cannot establish general computer control.
+
 Try an arbitrary instruction in a disposable Linux desktop. The controller gets the command, recent dictation, screenshots and a short action history. It can operate the keyboard and pointer, paste literal text, wait, ask a question or finish. There is no command dictionary or application-specific editing API. [Results and rollout decision](RESULTS.md).
 
 The disposable desktop experiment is independent of Eckermann's normal dictation process. It cannot be pointed at the host display. Each trial starts a fresh Xvfb screen, Openbox and an application inside Bubblewrap with private process and network namespaces, a temporary home and a private clipboard. The guest sees the read-only Nix store and the guest script. It receives input over a pipe. Application-specific setup and scoring stay on the guest side. The local inference processes and optional speech capture run outside the guest. Only use trusted weights and software. The optional localization worker imports pinned checkpoint code on the host.

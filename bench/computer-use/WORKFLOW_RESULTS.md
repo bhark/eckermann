@@ -1,5 +1,7 @@
 # Spoken editing results · 17 December 2026
 
+**Scope and correction.** These figures describe a constrained editor. [General desktop control has separate results](CONTROL.md). We later found that an open menu could leave the grader reading an old saved file. Treat historical undo counts below as provisional until rechecked against live editor contents.
+
 **Keep this in the disposable desktop.** The compact editor can perform useful work with little planning delay. Recognition mistakes can still change a document. General desktop control remains unreliable. All runs used a shared Linux workstation. No MacBook, human-spoken follow-up command, physical microphone or host desktop was tested.
 
 [Try the editor](WORKFLOWS.md) · [Data and training](WORKFLOW_DATA.md) · [Laptop exercises](LAPTOP.md)
