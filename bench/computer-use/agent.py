@@ -94,7 +94,7 @@ def schema(ops):
 
 
 @contextmanager
-def server(name, device, log, threads=8):
+def server(name, device, log, threads=8, *, reasoning_budget=0):
     tuned = name.startswith("policy-")
     model = MODELS["tiny" if tuned else name]
     weights, projector = sorted(
@@ -129,6 +129,8 @@ def server(name, device, log, threads=8):
         "--jinja",
         "--no-webui",
     ]
+    if reasoning_budget:
+        args += ["--reasoning-format", "deepseek", "--reasoning-budget", str(reasoning_budget)]
     if tuned:
         adapter = ROOT / f"{name}.gguf"
         if not adapter.is_file():
@@ -151,6 +153,10 @@ def server(name, device, log, threads=8):
     else:
         args += ["--device", device, "-ngl", "all"]
     env = dict(os.environ, LLAMA_LOG_COLORS="never")
+    if device == "cpu":
+        # The OCR shell caps OpenMP at one thread. Scope the requested thread
+        # count to the inference server, including its vision encoder.
+        env["OMP_THREAD_LIMIT"] = str(threads)
     start = time.monotonic()
     p = sp.Popen(args, stdout=log, stderr=sp.STDOUT, env=env)
     try:

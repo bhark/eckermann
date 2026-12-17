@@ -120,6 +120,11 @@ def play(
     stage = 0
     previous = None
     before_action = None
+    controller = None
+    if args.mode in ("observe", "deliberate"):
+        from screen_control import Controller
+
+        controller = Controller(post, decider, deliberate=args.mode == "deliberate")
     for step in range(30):
         if cancelled is not None and cancelled.is_set():
             return "interrupted"
@@ -181,7 +186,10 @@ def play(
         if not step and proposal and proposal[:2] == (frame["image"], frame.get("cursor")):
             action = proposal[2]
             event["prefetched"] = True
-        if action is None:
+        if controller:
+            event["planner"] = True
+            goal, observed, action = controller.propose(state, frame)
+        elif action is None:
             event["planner"] = True
             observations = frames
             if args.detail and event.get("changed"):
@@ -212,10 +220,35 @@ def play(
             event.update(action=action, blocked=True, stale=True)
             pending.clear()
             continue
+        if controller:
+            controller.accept(goal, observed)
+            if trace:
+                row["goal"] = goal
         event.update(action=action, dispatch=elapsed())
         if elapsed() >= 180000:
             return "timeout"
         if action["op"] == "done":
+            if controller and controller.deliberate:
+                status, evidence = controller.check(instruction, recent, observed)
+                event.update(completion_check=status, check_ms=elapsed() - event["dispatch"])
+                if trace:
+                    event["evidence"] = evidence
+                if cancelled is not None and cancelled.is_set():
+                    return "interrupted"
+                if elapsed() >= 180000:
+                    return "timeout"
+                if video and difference(current, video.grab()[1]):
+                    event.update(blocked=True, stale=True)
+                    continue
+                if status != "complete":
+                    event["blocked"] = True
+                    if status == "uncertain" or controller.retries:
+                        return "paused"
+                    # Preserve the claim in the trace and allow one correction.
+                    # The next model call must choose its own low-level action.
+                    controller.retries += 1
+                    controller.feedback = evidence
+                    continue
             if goals and stage + 1 < len(goals):
                 if not any(a["op"] != "wait" for a in history):
                     return "paused"
@@ -240,6 +273,8 @@ def play(
             else:
                 instruction += "\nClarification: " + answer
             pending.clear()
+            if controller:
+                controller.reset()
             continue
         if (
             len(history) >= 2
@@ -460,7 +495,14 @@ def run(args):
                     else folder / f"{name}.log"
                 ).open("w")
             )
-            post, pid, seconds = stack.enter_context(server(name, args.device, log))
+            budget = 0
+            if args.mode == "deliberate":
+                from screen_control import REASONING_BUDGET
+
+                budget = REASONING_BUDGET
+            post, pid, seconds = stack.enter_context(
+                server(name, args.device, log, reasoning_budget=budget)
+            )
             startup[name] = seconds
             pids.append(pid)
             return post
@@ -475,6 +517,14 @@ def run(args):
             loaded = time.monotonic()
             decider = Runtime(args.verifier)
             startup["verify"] = time.monotonic() - loaded
+            pids.append(os.getpid())
+        if args.mode in ("observe", "deliberate"):
+            from reading import Reader
+
+            loaded = time.monotonic()
+            decider = Reader()
+            stack.callback(decider.close)
+            startup["ocr"] = time.monotonic() - loaded
             pids.append(os.getpid())
         if args.mode == "visual":
             loaded = time.monotonic()
@@ -515,6 +565,7 @@ def cli():
             "policy-mixed-1",
             "policy-intent-1",
             "policy-human-1",
+            "qwen35",
             "omni",
             "tiny",
             "holo",
@@ -531,6 +582,8 @@ def cli():
         "--mode",
         choices=[
             "stages",
+            "observe",
+            "deliberate",
             "verify",
             "guard",
             "solo",
@@ -577,6 +630,13 @@ def cli():
         "--direct-audio", action="store_true", help="Send WAV and pixels directly to Omni"
     )
     args = p.parse_args()
+    if args.mode in ("observe", "deliberate"):
+        if args.mode == "deliberate" and args.model != "qwen35":
+            p.error("the bounded reasoning experiment requires --model qwen35")
+        if args.detail:
+            p.error("this mode already includes before and after crops")
+        args.frames = 1
+        args.video = True
     if args.mode == "guard" and args.verifier not in (None, "matched", "mined"):
         p.error("guard requires the matched proposal verifier")
     if not args.verifier:

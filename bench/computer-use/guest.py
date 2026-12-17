@@ -293,6 +293,34 @@ def demonstrate(item):
     )
 
 
+def copy_selection():
+    # Keep whitespace and distinguish a failed copy from clipboard contents.
+    probe = os.urandom(16).hex()
+    clipboard(probe)
+    key("ctrl+c")
+    time.sleep(0.07)
+    value = sp.check_output(["xclip", "-selection", "clipboard", "-o"], timeout=3).decode()
+    return None if value == probe else value
+
+
+def verify_text(saved):
+    """A menu or dialog can swallow Save. Check the actual buffer after the run."""
+    key("ctrl+a")
+    live = copy_selection()
+    if live is None and saved in ("", "\n"):
+        # A truly empty document has no selection to copy. Prove that the
+        # editor is focused by appending an unsaved marker in this spent guest.
+        marker = os.urandom(16).hex()
+        key("ctrl+End")
+        paste(marker)
+        key("ctrl+a")
+        if copy_selection() == marker:
+            return ""
+    if live is None or saved not in (live, live + "\n"):
+        raise ValueError("could not confirm saved text against the live editor")
+    return live
+
+
 def observe(app):
     if app == "web":
         key("F8")
@@ -310,16 +338,19 @@ def observe(app):
             raise ValueError(title)
         key("ctrl+s")
         time.sleep(0.5)
-        return odt("letter.odt")
+        blocks = odt("letter.odt")
+        if all(len(block) == 2 for block in blocks):
+            verify_text("\n".join(block[0] for block in blocks))
+        return blocks
     if "letter.txt" not in title:
         raise ValueError(title)
-    clipboard("__empty_selection__")
-    key("ctrl+c")
-    time.sleep(0.07)
-    selection = run("xclip", "-selection", "clipboard", "-o")
+    selection = copy_selection()
     key("ctrl+s")
     time.sleep(0.15)
-    return dict(doc=Path("letter.txt").read_text().removesuffix("\n"), selection=selection)
+    return dict(
+        doc=verify_text(Path("letter.txt").read_text()),
+        selection=selection if selection is not None else "__empty_selection__",
+    )
 
 
 def example_trace(req):

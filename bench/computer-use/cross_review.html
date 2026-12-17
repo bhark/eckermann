@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desktop control · Trial review</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:2rem;color:#ebeee9;background:#151b1c;font:16px/1.5 system-ui;max-width:1450px}
+h1{font-size:1.55rem;margin:0}h2{font-size:1rem;margin:0}
+header,nav,footer,.step{display:flex;flex-wrap:wrap;gap:.8rem;align-items:center;justify-content:space-between}
+button,select{background:#243031;border:1px solid #536964;border-radius:7px;padding:.5rem .85rem;color:inherit;font:inherit;max-width:100%}
+button{cursor:pointer}button:disabled{opacity:.4}
+nav{margin:1.2rem 0}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(520px,100%),1fr));gap:1rem}
+article{background:#222a2c;min-width:0;border-radius:12px;padding:1rem}
+small{display:block;color:#bcc9c4}a{display:block;position:relative;margin:1rem 0 .45rem}img{display:block;width:100%}
+i{border-radius:100%;width:17px;height:17px;box-shadow:0 0 0 1px #fff,0 1px 5px #0007;border:3px solid #ec4d19;position:absolute;transform:translate(-50%,-50%)}input{width:100%;accent-color:#fed292}
+output{color:#ffb899}output.pass{color:#84d5a5}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
+#request{font-size:1.3rem;margin:.5rem 0}#expected{color:#bdd8cc}footer{margin-top:1rem}
+</style>
+<header><h1>Desktop control · Trial review</h1><small>Recorded local sessions · No live desktop input</small></header>
+<nav><button id="prev">← Previous</button><select id="task" aria-label="Task"></select><button id="next">Next →</button></nav>
+<p id="request"></p><pre id="expected"></pre>
+<main></main>
+<footer><small>Each frame precedes the input shown below it. A replay check repeats the recorded inputs in a fresh desktop. Click an image for full size. The final state is read separately after execution.</small></footer>
+<template id="panel">
+<article>
+<header><h2></h2><output></output></header><small></small>
+<a target="_blank" rel="noopener"><img alt="Recorded application window"><i hidden></i></a>
+<input type="range" min="0" aria-label="Recorded step">
+<div class="step"><small></small><small></small></div>
+<pre></pre><hr><pre></pre>
+</article>
+</template>
+<script>
+const {tasks,runs}=/*DATA*/;
+const $=id=>document.getElementById(id);
+const task=$('task');
+const apps={pad:'Mousepad',writer:'Writer',web:'Firefox',files:'PCManFM',geany:'Geany'};
+function state(value) {
+  if(value===null)return 'Unavailable';
+  if(value.doc!==undefined)return JSON.stringify(value.doc)+' · '+(value.selection==='__empty_selection__'?'No selection':'Selected '+JSON.stringify(value.selection));
+  if(Array.isArray(value)&&Array.isArray(value[0]))return value.map(([text,level])=>(level?'Heading '+level:'Paragraph')+' '+JSON.stringify(text)).join(' / ');
+  if(Array.isArray(value))return ['Name','News','City','Saved','Read'].map((k,j)=>k+' '+JSON.stringify(value[j])).join(' · ');
+  return JSON.stringify(value);
+}
+tasks.forEach((t,i)=>task.add(new Option([i+1, apps[t.app], t.lang.toUpperCase(),t.request.length>40?t.request.slice(0,39)+'…':t.request].join(' · '),i)));
+function show(i){
+  task.selectedIndex=i;
+  $('prev').disabled=i===0;
+  $('next').disabled=i===tasks.length-1;
+  $('request').textContent=tasks[i].request;
+  $('expected').textContent='Expected  '+state(tasks[i].expected);
+  const main=document.querySelector('main');
+  main.replaceChildren();
+  for(const run of runs){
+    const t=run.trials[i], p=$('panel').content.firstElementChild.cloneNode(true);
+    const find=s=>p.querySelector(s), slider=find('input');
+    const claims=run.trials.filter(r=>!r.passed&&r.stop==='done').length;
+    const confirmation=t.replay?(t.replay.confirmed?'Confirmed in fresh replay':'Rejected on replay · '+(t.replay.error||state(t.replay.final))):'';
+    const checks=t.checks.length?'Visual checks  '+t.checks.join(' → '):'';
+    const summary=run.trials.filter(r=>r.passed).length+' of '+tasks.length+' verified  ·  '+
+      claims+' unverified completion claim'+(claims===1?'':'s');
+    find('h2').textContent=run.name;
+    find('small').textContent=summary;
+    find('output').textContent=t.passed?'Verified':t.stop==='done'?'Unverified completion':'Failed · '+t.stop;
+    find('output').classList.toggle('pass',t.passed);
+    find('pre:last-child').textContent=['Observed  '+state(t.final),confirmation,checks,...t.issues,t.error].filter(Boolean).join('\n');
+    slider.max=Math.max(0,t.events.length-1);
+    slider.value=slider.max;
+    slider.oninput=()=>{
+      const k=Number(slider.value), e=t.events[k];
+      if(!e){find('a').hidden=true;return;}
+      const [path,time,status,action]=e;
+      find('a').href=find('img').src=path;
+      const marker=find('i');
+      marker.hidden=action?.x===undefined;
+      if(!marker.hidden){
+        marker.style.left=action.x/10+'%';
+        marker.style.top=action.y/10+'%';
+      }
+      find('.step small').textContent='Frame '+(k+1)+' of '+t.events.length;
+      find('.step small:last-child').textContent=time+' ms / '+t.ms+' ms';
+      find('pre').textContent=action?status+'  '+JSON.stringify(action):status;
+    };
+    slider.oninput();main.append(p);
+  }
+}
+task.onchange=()=>show(task.selectedIndex);
+$('prev').onclick=()=>show(task.selectedIndex-1);
+$('next').onclick=()=>show(task.selectedIndex+1);
+show(0);
+</script>
+</html>

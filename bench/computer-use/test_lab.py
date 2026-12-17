@@ -226,6 +226,33 @@ class DesktopTests(unittest.TestCase):
     def test_undo(self):
         self.check("edit01", "ctrl+z")
 
+    def test_unsaved_buffer_behind_menu_is_not_an_undo(self):
+        spec = dict(app="pad", doc="Original", recent=" still here")
+        with open(os.devnull, "w") as log, desktop(spec, log) as send:
+            send(action=validate(dict(op="key", key="alt+e")))
+            time.sleep(0.3)
+            try:
+                result = send(observe="pad")
+            except RuntimeError as err:
+                self.assertIn("could not confirm saved text", str(err))
+            else:
+                self.assertEqual(result["doc"], "Original still here")
+
+    def test_empty_buffer_after_deletion(self):
+        spec = dict(app="pad", doc="Original", recent="")
+        with open(os.devnull, "w") as log, desktop(spec, log) as send:
+            for chord in ("ctrl+a", "BackSpace"):
+                send(action=validate(dict(op="key", key=chord)))
+            self.assertEqual(send(observe="pad")["doc"], "")
+
+    def test_writer_blank_heading(self):
+        spec = dict(app="writer", doc="One paragraph.", recent="")
+        with open(os.devnull, "w") as log, desktop(spec, log) as send:
+            for chord in ("Return", "ctrl+1"):
+                send(action=validate(dict(op="key", key=chord)))
+                time.sleep(0.3)
+            self.assertEqual(send(observe="writer"), [["One paragraph.", 0], ["", 1]])
+
     def test_select(self):
         self.check("basic06", "ctrl+a")
 
