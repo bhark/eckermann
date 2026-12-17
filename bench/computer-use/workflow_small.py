@@ -7,6 +7,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from workflow_dialogue import GRID
 from workflow_policy import KEYS, transcript
 from workflow_sources import WORK
 
@@ -15,7 +16,7 @@ BUCKETS = 16384
 LENGTH = 208
 ACTIONS = 20
 COPY = ("@0", "@1", "@2", "=")
-VOCAB = ("", "?", ".", *COPY, *sorted(KEYS))
+VOCAB = ("", "?", ".", *COPY, *sorted(KEYS), GRID)
 FEATURES = 13
 
 
@@ -115,6 +116,11 @@ class Small:
         self.session = rt.InferenceSession(
             str(WORK / (name + ".onnx")), opts, providers=["CPUExecutionProvider"]
         )
+        self.encoder = None
+        if len(self.session.get_inputs()) == 2:
+            from workflow_verifier import Encoder
+
+            self.encoder = Encoder()
         self.threshold = threshold
         self.confidence = None
 
@@ -122,7 +128,12 @@ class Small:
         self.confidence = None
         try:
             words, x = tokens(instruction, recent[-350:], screen)
-            outputs = self.session.run(None, {"features": x[None]})
+            inputs = {"features": x[None]}
+            if self.encoder:
+                from workflow_features import aligned
+
+                inputs["language"] = next(aligned(self.encoder, [instruction]))[None]
+            outputs = self.session.run(None, inputs)
             plan, self.confidence = decode([a[0] for a in outputs], words)
         except ValueError:
             return ["?"]

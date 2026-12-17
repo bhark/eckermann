@@ -43,11 +43,35 @@ python3 workflow_writer.py --count 1200 --workers 3
 python3 workflow_refresh.py --pages 2100 --recent 1200 --rich 1200
 python3 workflow_data.py --pages 2100 --recent 1200 --rich 1200 --refreshed
 python3 workflow_recent.py --dictated --count 2000 --workers 5
+python3 workflow_writer.py --sections --count 1000 --workers 5
 ```
 
 The plain-text collector checks the whole document and exact selection. The Writer collector saves a real ODT and checks its paragraphs, heading levels and table dimensions. A Writer action sequence can have several equivalent generated requests. No-input examples have an intended policy label. The extra phrasings, simulated transcripts and counterfactuals are synthetic. Counts of requests, desktop runs and human demonstrations measure different things.
 
 The refresh pass reads screenshots again with the same screen reader used at inference. The loader rejects stale readings. The long-dictation collector uses that reader directly. It groups English and Danish translations of the same FLEURS sentence by source ID and excludes test IDs. It uses the original training transcript as the inserted text. Validation holds out whole source documents where available, otherwise whole screens by index. The development suite uses separate generated documents and partly shared language templates.
+
+The last collection pass creates documents with earlier sections, a final title and a two-sentence paragraph. It keeps an action demonstration only if the resulting file preserves earlier paragraphs and has the exact expected heading, table and split text. If OCR cannot locate the split point, the collector checks that the original file is intact and assigns a no-input target. In one run 979 of 1,000 screens supplied verified edits and 21 supplied only no-input examples. This is a measurement of the scripted collector.
+
+## Fit the local editing models
+
+Run these commands from the lab shell with training dependencies installed. The compact model learns from text and word positions supplied by OCR. The contextual version also receives subword embeddings from [multilingual MiniLM](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2). Both predict complete action sequences. Neither needs the human-trajectory adapter. The optional verifier embeds delexicalized commands and compares support for the proposed sequence with support for other sequences, including requests to do nothing.
+
+```sh
+python3 fetch.py multilingual
+python3 workflow_verify_fit.py --threads 3 --dictated 2000 --sections 1000 --paraphrases
+export OMP_THREAD_LIMIT=6
+train_editor() {
+  bash learn.sh -u workflow_small_fit.py --checkpoint --pages 2100 --recent 1200 \
+    --rich 1200 --dictated 2000 --sections 1000 --refreshed --augment --contrasts \
+    --paraphrases --device cpu --threads 6 --epochs 14 --batch 96 --seed 237 "$@"
+}
+train_editor --name small-compact
+train_editor --name small-context --contextual
+```
+
+The optional CPU checkpoint saves model and optimizer state after each epoch. Rerunning the same command validates the recipe and data digest and resumes from that point. Choose a new name to start over. Training the contextual model uses a local SQLite cache of word vectors. Only training and validation use this cache. The encoder reads the command directly during inference. Export compares the training implementation with CPU inference at several sequence lengths before replacing the local model.
+
+The generated wording includes self-correction, omitted targets, cancellations, incomplete instructions, short answers to a question about table dimensions, requests to act later, and questions about how an edit works. The augmented labels are inferred from the verified original programs. Success on held-back screens from these templates measures consistency within this generator. Report independent live results separately.
 
 ## Recorded-speech checks
 

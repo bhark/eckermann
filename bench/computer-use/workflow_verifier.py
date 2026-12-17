@@ -1,0 +1,136 @@
+"""Independent local language check of a proposed action sequence. Never produces desktop inputs."""
+
+import re
+import time
+
+import numpy as np
+
+from fetch import ROOT
+from workflow_sources import WORK
+
+
+def shape(steps):
+    return "|".join(
+        s.split(" ", 1)[0]
+        if s.startswith("@")
+        else "="
+        if s.startswith("=")
+        else "#"
+        if s.isdecimal()
+        else s
+        for s in steps
+    )
+
+
+def mask(request, steps):
+    """Use consistent placeholders so exchanging the original and new text changes the evidence."""
+    values = {}
+    for step in steps:
+        if step.startswith(("@", "=")):
+            start = step[3:] if step.startswith("@") else step[1:]
+            if not start or len(values) >= 8:
+                raise ValueError("invalid span")
+            values[start.casefold()] = (
+                "Oslo",
+                "Paris",
+                "Rome",
+                "Berlin",
+                "London",
+                "Boston",
+                "Madrid",
+                "Tokyo",
+            )[len(values)]
+    text = " ".join(request.casefold().split())
+    if values:
+        regex = (
+            r"(?<!\w)(?:"
+            + "|".join(re.escape(s) for s in sorted(values, key=len, reverse=True))
+            + r")(?!\w)"
+        )
+        text = re.sub(regex, lambda m: values[m[0]], text)
+    return text.rstrip(".?!")
+
+
+class Encoder:
+    def __init__(self, threads=1):
+        import onnxruntime as rt
+        from tokenizers import Tokenizer
+
+        path = ROOT / "models/multilingual"
+        self.tok = Tokenizer.from_file(str(path / "tokenizer.json"))
+        opts = rt.SessionOptions()
+        opts.intra_op_num_threads = threads
+        opts.inter_op_num_threads = 1
+        self.session = rt.InferenceSession(
+            str(path / "onnx/model_qint8_arm64.onnx"), opts, providers=["CPUExecutionProvider"]
+        )
+
+    def hidden(self, items):
+        encoded = [self.tok.encode(s) for s in items]
+        if any(e.overflowing for e in encoded):
+            raise ValueError("truncated command")
+        ids = [e.ids for e in encoded]
+        length = max(map(len, ids))
+        if length > 128:
+            raise ValueError("command too long for verification")
+        inp = np.zeros((len(items), length), dtype=np.int64)
+        valid = np.zeros_like(inp)
+        for i, row in enumerate(ids):
+            inp[i, : len(row)] = row
+            valid[i, : len(row)] = 1
+        out = self.session.run(
+            None, dict(input_ids=inp, attention_mask=valid, token_type_ids=np.zeros_like(inp))
+        )[0]
+        return encoded, out, valid
+
+    def __call__(self, items):
+        _, out, valid = self.hidden(items)
+        vector = (out * valid[:, :, None].astype(np.float32)).sum(1)
+        return vector / np.linalg.norm(vector, axis=1, keepdims=True).clip(min=1e-8)
+
+
+class Verifier:
+    def __init__(self, name, encoder=None):
+        if not re.fullmatch(r"[a-z0-9-]+", name):
+            raise ValueError("invalid verifier")
+        with np.load(WORK / (name + ".npz"), allow_pickle=False) as data:
+            self.classes = data["classes"].tolist()
+            self.vectors = data["vectors"].astype(np.float32)
+            self.labels = data["labels"]
+        self.encoder = encoder or Encoder()
+
+    def assess(self, request, steps):
+        start = time.monotonic()
+        result = dict(support=0.0, alternative=0.0)
+        if shape(steps) not in self.classes:
+            return result
+        label = self.classes.index(shape(steps))
+        try:
+            v = self.encoder([mask(request, steps)])[0]
+        except ValueError:
+            return result
+        # A single query should not fan out into a threaded BLAS worker pool.
+        scores = np.einsum("ij,j->i", self.vectors, v)
+        same = self.labels == label
+        return dict(
+            support=round(float(scores[same].max()), 5),
+            alternative=round(float(scores[~same].max()), 5),
+            verifier_ms=round((time.monotonic() - start) * 1000),
+        )
+
+
+class Review:
+    """Veto poorly supported edits. Never replace a proposed plan with the closest example."""
+
+    def __init__(self, minimum, name="support", encoder=None):
+        if not 0 < minimum <= 1:
+            raise ValueError("invalid support threshold")
+        self.minimum = minimum
+        self.verifier = Verifier(name, encoder)
+
+    def __call__(self, request, steps, row):
+        detail = self.verifier.assess(request, steps)
+        row.update(detail)
+        if detail["support"] < self.minimum or detail["support"] <= detail["alternative"]:
+            return "uncertain instruction, try rephrasing the whole request"
+        return None

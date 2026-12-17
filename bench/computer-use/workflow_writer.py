@@ -9,12 +9,13 @@ import subprocess as sp
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 
 from desktop import desktop
 from reading import decode
 from workflow_collect import reader
 from workflow_examples import HEADS, PEOPLE, PLACES, say, sentence, vocab
-from workflow_policy import basic, transcript
+from workflow_policy import basic, locate, transcript
 from workflow_sources import WORK
 
 RICH = WORK / "writer"
@@ -243,20 +244,38 @@ def example(index, dev=False):
     )
 
 
-def record(index):
-    folder = RICH / f"{index:05}"
+def record(index, sections=False):
+    if sections:
+        from workflow_recent import page_reader
+        from workflow_sections import section
+    folder = (WORK / "sections" if sections else RICH) / f"{index:05}"
     path = folder / "record.json"
     if path.exists():
         return json.loads(path.read_text())["group"]
-    spec, item = example(index)
+    spec, item = (section if sections else example)(index)
     with desktop(spec, sp.DEVNULL) as send:
         first = send(width=1920)
-        before = transcript(reader()(decode(first)))
+        image = decode(first)
+        words = (page_reader() if sections else reader())(image)
+        before = transcript(words)
         modal = None
         for step in item["steps"]:
             if step == "?":
                 break
-            send(action=basic(step))
+            if step.startswith("@"):
+                try:
+                    action, _ = locate(step, words, image.size)
+                except ValueError:
+                    item = dict(
+                        group="unclear",
+                        tasks=[dict(t, steps=["?"]) for t in item["tasks"]],
+                        expected=[[s, 0] for s in spec["doc"].splitlines()],
+                    )
+                    break
+                send(action=action)
+                time.sleep(0.1)
+            else:
+                send(action=basic(step))
             time.sleep(0.34 if step == "ctrl+F12" else 0.15 if step == "Return" else 0.046)
             if step == "ctrl+F12":
                 modal = send(width=960)
@@ -275,10 +294,10 @@ def record(index):
     return item["group"]
 
 
-def collect(index):
+def collect(index, sections=False):
     for attempt in range(3):
         try:
-            return record(index)
+            return record(index, sections)
         except (RuntimeError, OSError, sp.SubprocessError) as err:
             print("retry", index, str(err)[:80], flush=True)
     return "failed"
@@ -286,13 +305,16 @@ def collect(index):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--sections", action="store_true")
     p.add_argument("--count", type=int, required=True)
     p.add_argument("--workers", type=int, default=3)
     args = p.parse_args()
     os.umask(0o077)
     counts = Counter()
     with ProcessPoolExecutor(args.workers) as pool:
-        for i, k in enumerate(pool.map(collect, range(args.count))):
+        for i, k in enumerate(
+            pool.map(partial(collect, sections=args.sections), range(args.count))
+        ):
             counts[k] += 1
             if i < 10 or i % 20 == 0 or i + 1 == args.count:
                 print(i + 1, dict(counts), flush=True)

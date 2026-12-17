@@ -4,6 +4,7 @@ import json
 import random
 
 from workflow_agentnet import DOC, RISK
+from workflow_dialogue import GRID
 from workflow_sources import FILES, SOURCES, verify
 from workflow_video import clean, partition
 
@@ -178,6 +179,8 @@ def contrasted(rows, seed):
     for path, t in rows:
         yield path, t
         steps = t["steps"]
+        if steps == [GRID]:
+            continue
         if steps in (["?"], ["."]):
             if imported and rng.random() < 0.3:
                 yield path, dict(t, group="external", request=imported.pop(), steps=["?"])

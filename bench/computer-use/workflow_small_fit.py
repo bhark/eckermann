@@ -2,6 +2,7 @@
 
 import argparse
 import copy
+import hashlib
 import math
 import os
 import random
@@ -43,9 +44,14 @@ class Attention(nn.Module):
 
 
 class Policy(nn.Module):
-    def __init__(self, size=96):
+    def __init__(self, size=96, contextual=False):
         super().__init__()
         self.lexicon = nn.Embedding(BUCKETS + 1, size, padding_idx=0)
+        self.language = None
+        if contextual:
+            from workflow_features import DIM
+
+            self.language = nn.Sequential(nn.LayerNorm(DIM), nn.Dropout(0.1), nn.Linear(DIM, size))
         self.role = nn.Embedding(4, size)
         self.position = nn.Embedding(34, size)
         self.features = nn.Linear(FEATURES - 3, size)
@@ -58,12 +64,17 @@ class Policy(nn.Module):
         self.pointers = nn.ModuleList(nn.Linear(size, size) for _ in range(2))
         self.scale = size**-0.5
 
-    def forward(self, features):
+    def forward(self, features, language=None):
         words, roles, pos = (features[:, :, i].long() for i in range(3))
         mask = roles == 0
         if self.training:
             words = words.masked_fill(torch.rand_like(features[:, :, 0]) < 0.08, 0)
         base = self.lexicon(words) + self.role(roles) * 0.5 + self.position(pos) * 0.35
+        if self.language is not None:
+            prefix = self.language(language)
+            base = base + F.pad(prefix, (0, 0, 0, features.shape[1] - prefix.shape[1])) * (
+                roles == 1
+            ).unsqueeze(2)
         state = self.norm(base + self.features(features[:, :, 3:]) * 2)
         state = state + self.neighbors(
             state.masked_fill(mask[:, :, None], 0).transpose(1, 2)
@@ -89,13 +100,14 @@ class Inference(nn.Module):
         super().__init__()
         self.policy = policy
 
-    def forward(self, features):
-        return tuple(v.softmax(-1) for v in self.policy(features))
+    def forward(self, features, language=None):
+        return tuple(v.softmax(-1) for v in self.policy(features, language))
 
 
 def dataset(args, validation, device):
     tensors, targets, groups = [], [], []
     missing = Counter()
+    requests = []
     data = records(
         args.pages,
         args.recent,
@@ -104,6 +116,8 @@ def dataset(args, validation, device):
         refreshed=args.refreshed,
         augment=args.augment,
         dictated=args.dictated,
+        sections=args.sections,
+        paraphrases=args.paraphrases,
     )
     if args.contrasts and not validation:
         from workflow_contrasts import contrasted
@@ -116,6 +130,7 @@ def dataset(args, validation, device):
         except ValueError:
             missing[row["group"]] += 1
             continue
+        requests.append(row["request"])
         tensors.append(x)
         targets.append(y)
         groups.append(row["group"])
@@ -130,16 +145,31 @@ def dataset(args, validation, device):
         "unrepresentable",
         dict(missing),
     )
+    table = None
+    if args.contextual:
+        from workflow_features import prepare
+
+        hidden = prepare(requests, args.threads)
+        positions = {}
+        values = [np.zeros_like(next(iter(hidden.values()))[:1])]
+        offset = 1
+        for text, value in hidden.items():
+            positions[text] = (offset, len(value))
+            offset += len(value)
+            values.append(value)
+        indices = [positions[t] for t in requests]
+        table = torch.from_numpy(np.concatenate(values)).to(device), indices
     return (
         torch.from_numpy(x).to(device),
         torch.from_numpy(np.stack(targets)).to(device),
         lengths,
         groups,
+        table,
     )
 
 
 def batches(data, batch, shuffle=False):
-    x, y, lengths, _ = data
+    x, y, lengths, _, table = data
     order = list(range(len(x)))
     if shuffle:
         random.shuffle(order)
@@ -150,7 +180,15 @@ def batches(data, batch, shuffle=False):
     for group in chunks:
         indices = torch.tensor(group, device=x.device)
         length = max(lengths[i] for i in group)
-        yield x[indices, :length], y[indices], group
+        inputs = (x[indices, :length],)
+        if table is not None:
+            lookup, mapping = table
+            offsets, widths = zip(*(mapping[i] for i in group))
+            column = torch.arange(max(widths), device=x.device)
+            positions = torch.tensor(offsets, device=x.device)[:, None] + column
+            positions.masked_fill_(column >= torch.tensor(widths, device=x.device)[:, None], 0)
+            inputs += (lookup[positions].float(),)
+        yield inputs, y[indices], group
 
 
 def loss(outputs, target):
@@ -168,7 +206,7 @@ def evaluate(model, data, batch):
     correct = Counter()
     total = Counter(data[3])
     for x, y, group in batches(data, batch):
-        outputs = model(x)
+        outputs = model(*x)
         predictions = torch.stack([o.argmax(-1) for o in outputs], dim=-1)
         matches = ((predictions == y) | (y == -100)).flatten(1).all(1).tolist()
         for ok, i in zip(matches, group):
@@ -184,15 +222,28 @@ def export(model, name):
     path = WORK / (name + ".onnx")
     temporary = path.with_suffix(".tmp")
     model = Inference(model.cpu().eval()).eval()
-    x = torch.zeros(1, 30, FEATURES)
-    x[:, :, 1] = 1
+    names = ["features"]
+    axes = {"features": {0: "batch", 1: "tokens"}}
+    if model.policy.language is not None:
+        names.append("language")
+        axes["language"] = {0: "batch", 1: "request"}
+
+    def sample(length):
+        features = torch.ones(1, length, FEATURES)
+        if len(names) == 1:
+            return (features,)
+        from workflow_features import DIM
+
+        features[:, length // 2 :, 1] = 3
+        return features, torch.randn(1, length // 2, DIM)
+
     torch.onnx.export(
         model,
-        x,
+        sample(30),
         temporary,
-        input_names=["features"],
+        input_names=names,
         output_names=["actions", "starts", "ends"],
-        dynamic_axes={"features": {0: "batch", 1: "tokens"}},
+        dynamic_axes=axes,
         dynamo=False,
         opset_version=17,
     )
@@ -200,9 +251,9 @@ def export(model, name):
     opts.intra_op_num_threads = 1
     session = rt.InferenceSession(str(temporary), opts, providers=["CPUExecutionProvider"])
     for length in (4, 65, LENGTH):
-        x = torch.ones(1, length, FEATURES)
-        outputs = session.run(None, {"features": x.numpy()})
-        for pred, actual in zip(model(x), outputs):
+        x = sample(length)
+        outputs = session.run(None, {k: t.numpy() for k, t in zip(names, x)})
+        for pred, actual in zip(model(*x), outputs):
             np.testing.assert_allclose(pred.detach().numpy(), actual, rtol=1e-4, atol=2e-5)
     temporary.replace(path)
     print("exported", path, path.stat().st_size)
@@ -217,7 +268,7 @@ def main(args):
     device = torch.device(args.device)
     train = dataset(args, False, device)
     val = dataset(args, True, device)
-    model = Policy().to(device)
+    model = Policy(contextual=args.contextual).to(device)
     print("parameters", sum(p.numel() for p in model.parameters()))
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     scheduler = torch.optim.lr_scheduler.OneCycleLR(
@@ -228,12 +279,39 @@ def main(args):
         pct_start=0.1,
     )
     best = -1
-    for epoch in range(args.epochs):
+    first_epoch = 0
+    if args.checkpoint:
+        if device.type != "cpu":
+            raise ValueError("Checkpoints require CPU training")
+        checkpoint = WORK / (args.name + ".pt")
+        recipe = vars(args).copy()
+        recipe["vocabulary"] = VOCAB
+        digest = hashlib.sha256()
+        for data in (train, val):
+            for tensor in data[:2]:
+                digest.update(memoryview(tensor.numpy()))
+            if data[4]:
+                digest.update(memoryview(data[4][0].numpy()))
+        recipe["data"] = digest.hexdigest()
+        if checkpoint.exists():
+            bundle = torch.load(checkpoint, map_location="cpu", weights_only=True)
+            if bundle["recipe"] != recipe:
+                raise ValueError("Recipe or input data changed, choose another name")
+            best, first_epoch = bundle["score"], bundle["epoch"]
+            model.load_state_dict(bundle["state"])
+            chosen = copy.deepcopy(model)
+            chosen.load_state_dict(bundle["chosen"])
+            optimizer.load_state_dict(bundle["optimizer"])
+            scheduler.load_state_dict(bundle["scheduler"])
+            random.setstate(bundle["random"])
+            torch.set_rng_state(bundle["torch"])
+            print("continuing after", first_epoch, flush=True)
+    for epoch in range(first_epoch, args.epochs):
         model.train()
         train_loss = []
         for x, y, _ in batches(train, args.batch, True):
             optimizer.zero_grad(set_to_none=True)
-            out = model(x)
+            out = model(*x)
             value = loss(out, y)
             value.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -253,14 +331,38 @@ def main(args):
         if score > best:
             best, chosen = score, copy.deepcopy(model).cpu()
             print("best", round(best, 5))
-            if args.device == "cpu" and epoch in (3, 7, 11):
+        if args.device == "cpu" and epoch in (3, 7, 11):
+            with torch.random.fork_rng(devices=[]):
                 export(chosen, args.name + "-partial")
+        if args.checkpoint:
+            tmp = checkpoint.with_suffix(".pt.tmp")
+            torch.save(
+                dict(
+                    recipe=recipe,
+                    score=best,
+                    epoch=epoch + 1,
+                    chosen=chosen.state_dict(),
+                    state=model.state_dict(),
+                    optimizer=optimizer.state_dict(),
+                    scheduler=scheduler.state_dict(),
+                    random=random.getstate(),
+                    torch=torch.get_rng_state(),
+                ),
+                tmp,
+            )
+            tmp.replace(checkpoint)
     export(chosen, args.name)
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--threads", type=int, default=3)
+    p.add_argument(
+        "--checkpoint",
+        action="store_true",
+        help="Save and resume the CPU training state between epochs",
+    )
+    p.add_argument("--contextual", action="store_true")
     p.add_argument("--contrasts", action="store_true")
     p.add_argument("--refreshed", action="store_true")
     p.add_argument("--augment", action="store_true")
@@ -268,6 +370,8 @@ if __name__ == "__main__":
     p.add_argument("--pages", type=int, default=200)
     p.add_argument("--dictated", type=int, default=0)
     p.add_argument("--rich", type=int, default=100)
+    p.add_argument("--paraphrases", action="store_true")
+    p.add_argument("--sections", type=int, default=0)
     p.add_argument("--recent", type=int, default=80)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--epochs", type=int, default=12)
