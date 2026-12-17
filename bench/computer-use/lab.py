@@ -17,6 +17,7 @@ import psutil
 
 from agent import decide, objectives, plan, server, validate, visual_worker
 from cases import CASES, HELD
+from cross_app import CROSS
 from desktop import desktop
 from evaluation import BLIND, CONTRAST, FRESH, violations
 from fetch import ROOT
@@ -337,7 +338,7 @@ def trial(args, case, key, lang, folder, startup, pids, post, decider, pointer):
         detail=args.detail,
         startup=startup,
         events=[],
-        held=key in HELD or key in FRESH or key in CONTRAST or key in BLIND,
+        held=key in HELD or key in FRESH or key in CONTRAST or key in BLIND or key in CROSS,
         custom=args.interactive,
         direct_audio=args.direct_audio,
         verifier=args.verifier if args.mode in ("verify", "guard") else None,
@@ -435,6 +436,8 @@ def run(args):
     folder.mkdir(parents=True)
     print(folder, flush=True)
     keys = args.cases or [k for k in CASES if (k in HELD) == (args.split == "held")]
+    if args.split == "cross" and not args.cases:
+        keys = list(CROSS)
     if args.split == "blind" and not args.cases:
         keys = list(BLIND)
     if args.split == "contrast" and not args.cases:
@@ -490,7 +493,7 @@ def run(args):
             pids.append(pid)
         summary = stack.enter_context((folder / "results.jsonl").open("w"))
         for key in keys:
-            case = (CASES | FRESH | CONTRAST | BLIND)[key]
+            case = (CASES | FRESH | CONTRAST | BLIND | CROSS)[key]
             if args.dictate:
                 from dataclasses import replace
 
@@ -543,8 +546,8 @@ def cli():
     p.add_argument("--threshold", type=float, default=0.85)
     p.add_argument("--width", type=int, choices=[960, 1280, 1920], default=1280)
     p.add_argument("--frames", type=int, choices=[1, 2, 3], default=3)
-    p.add_argument("--split", choices=["dev", "held", "fresh", "contrast", "blind"], default="dev")
-    p.add_argument("--cases", nargs="+", choices=CASES | FRESH | CONTRAST | BLIND)
+    p.add_argument("--split", choices=["dev", "held", "fresh", "contrast", "blind", "cross"], default="dev")
+    p.add_argument("--cases", nargs="+", choices=CASES | FRESH | CONTRAST | BLIND | CROSS)
     p.add_argument("--lang", choices=["da", "en", "both"], default="both")
     p.add_argument("--trace", action="store_true")
     p.add_argument(

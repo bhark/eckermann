@@ -9,9 +9,10 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from cases import CASES as ORIGINAL
+from cross_app import CROSS
 from evaluation import BLIND, CONTRAST, FRESH
 
-CASES = ORIGINAL | FRESH | CONTRAST | BLIND
+CASES = ORIGINAL | FRESH | CONTRAST | BLIND | CROSS
 
 
 def times(values):
@@ -97,7 +98,9 @@ def main():
     for row in read(args.paths):
         row["detail"] = row.get("detail", False)
         row["suite"] = (
-            "blind"
+            "cross"
+            if row["case"] in CROSS
+            else "blind"
             if row["case"] in BLIND
             else "contrast"
             if row["case"] in CONTRAST
