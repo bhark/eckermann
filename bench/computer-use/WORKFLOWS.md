@@ -79,3 +79,18 @@ For audio commands, workflow sessions and the WAV runner ask for repetition if a
 The scripted runners give a newly opened Writer window one second to finish its initial toolbar repaint. A preceding clipboard paste in a plain editor gets 200 ms to appear. Trial timing starts after that setup and ends before grading. The focused window does not inject either delay into an active session.
 
 To continue a long trial use `--resume "$W/results.jsonl"` instead of redirecting stdout. Reuse the same revision and local model files. The runner locks a shard, verifies that its existing trial IDs and settings form a matching prefix and appends the remaining cases. It does not repair truncated data, detect changes to the weights or re-run failed cases. Use separate files for each configuration. The corrections suite includes similar requests with and without a recent insertion.
+
+## Try your own words on a laptop
+
+Make a local bundle on Linux with the extra visual exercises. This step uses fixed examples and checks the final saved document or selection in each isolated application. Copy the printed folder and the source at the same revision to the test machine. Use the timing dependencies above and Tkinter.
+
+```sh
+python3 workflow_bench.py --make small-context --support 0.86 --practice
+python3 workflow_practice.py --bundle /path/to/folder --lang da
+```
+
+The window shows a before image and a goal without suggesting command wording. Use English or Danish. Type into the field or use your regular dictation tool. Return checks the command and Return again advances. Escape closes the window. The practice tool never opens a microphone, reads your screen or dispatches input. The field only receives the final text from your dictation tool.
+
+The local planner sees the saved word boxes, your request and the recent insertion when there is one. The goal and reference actions are withheld from it. The score counts exact action sequences after the static checks. Other valid ways to reach the goal can score as different. The twelve tasks all have an intended edit. They do not measure refusals on unrelated commands. Timing excludes dictation, reading pixels and interacting with the application.
+
+By default, the window saves no answers. To study your phrasing locally, add `--save-phrases /path/to/new.jsonl`. This creates a private file with the exact submitted text, task identifiers, outcomes and policy digest. Only include phrases you mean to keep. Skips are recorded as empty answers. No file is sent anywhere or added to training. Run `python3 workflow_practice.py --bundle /path/to/folder --review /path/to/new.jsonl` to rescore the same wording. Use the same version of the exercises for comparisons.

@@ -60,7 +60,7 @@ def checksum(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def make(name, support):
+def make(name, support, practice=False):
     # Only creation needs the Linux guest. Never package screen traces supplied by a user.
     from desktop import desktop
 
@@ -90,6 +90,10 @@ def make(name, support):
             (folder / f"{app}.jpg").write_bytes(base64.b64decode(frame["image"]))
             words = reader(decode(frame))
             (folder / f"{app}.json").write_text(json.dumps([vars(w) for w in words]))
+    if practice:
+        from workflow_cards import build
+
+        build(folder / "exercises")
     hashes = {str(p.relative_to(folder)): checksum(p) for p in folder.rglob("*") if p.is_file()}
     manifest = dict(version=1, model=name, support=support, sha256=hashes)
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -107,10 +111,8 @@ def restore(folder):
     return manifest
 
 
-def run(folder, repeat, ocr):
-    config = restore(folder)
+def load_policy(folder, config):
     name, minimum = config["model"], config["support"]
-    start = time.perf_counter()
     language = folder / "language"
     planner = Small(name, folder=folder, language=language)
     review = (
@@ -118,16 +120,26 @@ def run(folder, repeat, ocr):
         if minimum
         else None
     )
+    return planner, review
+
+
+def load_words(path):
+    saved = json.loads(path.read_text())
+    return [Word(w["text"], tuple(w["box"]), w["confidence"], tuple(w["line"])) for w in saved]
+
+
+def run(folder, repeat, ocr):
+    config = restore(folder)
+    name, minimum = config["model"], config["support"]
+    start = time.perf_counter()
+    planner, review = load_policy(folder, config)
     samples = []
     with ExitStack() as stack:
         reader = stack.enter_context(closing(PageReader())) if ocr else None
         for app, _, recent, requests in SAMPLES:
             with Image.open(folder / f"{app}.jpg") as image:
                 screen = image.convert("RGB")
-            saved = json.loads((folder / f"{app}.json").read_text())
-            words = [
-                Word(w["text"], tuple(w["box"]), w["confidence"], tuple(w["line"])) for w in saved
-            ]
+            words = load_words(folder / f"{app}.json")
             samples.extend((screen, words, request, recent) for request in requests)
         load = 1000 * (time.perf_counter() - start)
         timings = []
@@ -185,12 +197,15 @@ if __name__ == "__main__":
     source.add_argument("--bundle", type=Path, help="Use a trusted local benchmark folder")
     p.add_argument("--support", type=float, default=None, help="Include a verifier in a new bundle")
     p.add_argument("--repeat", type=int, default=20)
+    p.add_argument("--practice", action="store_true", help="Include before and after exercises")
     p.add_argument(
         "--ocr",
         action="store_true",
         help="Reread each screenshot instead of reusing its saved word boxes",
     )
     args = p.parse_args()
+    if args.practice and not args.make:
+        p.error("Use --practice when making a new bundle")
     if args.repeat < 1 or (
         args.support is not None and (not args.make or not 0 <= args.support <= 1)
     ):
@@ -199,6 +214,6 @@ if __name__ == "__main__":
         )
     os.umask(0o077)
     if args.make:
-        make(args.make, args.support or 0)
+        make(args.make, args.support or 0, args.practice)
     else:
         print(json.dumps(run(args.bundle, args.repeat, args.ocr), indent=2))
